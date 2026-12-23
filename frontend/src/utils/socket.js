@@ -1,6 +1,6 @@
 import { io } from 'socket.io-client';
 
-export const BACKEND_URL = import.meta.env.VITE_API_URL || 'https://jamindan.onrender.com';
+export const BACKEND_URL = import.meta.env.VITE_API_URL || 'https://jamindan-sg.onrender.com';
 
 /** Safely read persisted JWT token from sessionStorage or localStorage. */
 export function getStoredToken() {

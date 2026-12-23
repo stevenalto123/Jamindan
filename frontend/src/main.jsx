@@ -6,7 +6,7 @@ import { registerSW } from 'virtual:pwa-register';
 import axios from 'axios';
 
 // Connect directly to the cloud backend on Render
-const BACKEND_URL = import.meta.env.VITE_API_URL || 'https://jamindan.onrender.com';
+const BACKEND_URL = import.meta.env.VITE_API_URL || 'https://jamindan-sg.onrender.com';
 axios.defaults.baseURL = BACKEND_URL;
 
 const getOriginSafe = (urlStr, base) => {

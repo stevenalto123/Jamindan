@@ -533,10 +533,10 @@ const UserManagement = () => {
                       <div style={{ flex: 1 }}>
                         <p style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '8px', textTransform: 'uppercase' }}>Valid ID</p>
                         <div 
-                          onClick={() => openImageViewer(editingUser.id_photo_path.startsWith('http') ? editingUser.id_photo_path : `https://jamindan.onrender.com${editingUser.id_photo_path}`)}
+                          onClick={() => openImageViewer(editingUser.id_photo_path.startsWith('http') ? editingUser.id_photo_path : `https://jamindan-sg.onrender.com${editingUser.id_photo_path}`)}
                           style={{ width: '100%', height: isMobile ? '130px' : '100px', borderRadius: '8px', overflow: 'hidden', border: '2px dashed #cbd5e1', cursor: 'zoom-in' }}
                         >
-                          <img src={editingUser.id_photo_path.startsWith('http') ? editingUser.id_photo_path : `https://jamindan.onrender.com${editingUser.id_photo_path}`} alt="ID Document" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={editingUser.id_photo_path.startsWith('http') ? editingUser.id_photo_path : `https://jamindan-sg.onrender.com${editingUser.id_photo_path}`} alt="ID Document" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         </div>
                       </div>
                     )}
@@ -544,10 +544,10 @@ const UserManagement = () => {
                       <div style={{ flex: 1 }}>
                         <p style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '8px', textTransform: 'uppercase' }}>Live Selfie</p>
                         <div 
-                          onClick={() => openImageViewer(editingUser.selfie_photo_path.startsWith('http') ? editingUser.selfie_photo_path : `https://jamindan.onrender.com${editingUser.selfie_photo_path}`)}
+                          onClick={() => openImageViewer(editingUser.selfie_photo_path.startsWith('http') ? editingUser.selfie_photo_path : `https://jamindan-sg.onrender.com${editingUser.selfie_photo_path}`)}
                           style={{ width: '100%', height: isMobile ? '130px' : '100px', borderRadius: '8px', overflow: 'hidden', border: '2px dashed #cbd5e1', cursor: 'zoom-in' }}
                         >
-                          <img src={editingUser.selfie_photo_path.startsWith('http') ? editingUser.selfie_photo_path : `https://jamindan.onrender.com${editingUser.selfie_photo_path}`} alt="Live Selfie" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
+                          <img src={editingUser.selfie_photo_path.startsWith('http') ? editingUser.selfie_photo_path : `https://jamindan-sg.onrender.com${editingUser.selfie_photo_path}`} alt="Live Selfie" style={{ width: '100%', height: '100%', objectFit: 'cover' }} />
                         </div>
                       </div>
                     )}

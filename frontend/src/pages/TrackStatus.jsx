@@ -610,7 +610,7 @@ const TrackStatus = () => {
       {incident.photo_path && (
         <div style={{ marginTop: '14px' }}>
           <img 
-            src={incident.photo_path?.startsWith('http') ? incident.photo_path : `https://jamindan.onrender.com${incident.photo_path}`} 
+            src={incident.photo_path?.startsWith('http') ? incident.photo_path : `https://jamindan-sg.onrender.com${incident.photo_path}`} 
             alt="Evidence" 
             style={{ width: '100%', maxHeight: isMobile ? '240px' : '280px', objectFit: 'cover', borderRadius: '8px', border: '1px solid var(--border-color)' }} 
           />

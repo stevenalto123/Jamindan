@@ -151,7 +151,7 @@ const AdminVerifyUsers = () => {
                       Valid ID <span style={{ color: 'var(--primary-color)' }}>({user.id_type || 'N/A'})</span>
                     </p>
                     <div 
-                      onClick={() => user.id_photo_path && openImageViewer(user.id_photo_path.startsWith('http') ? user.id_photo_path : `https://jamindan.onrender.com${user.id_photo_path}`)}
+                      onClick={() => user.id_photo_path && openImageViewer(user.id_photo_path.startsWith('http') ? user.id_photo_path : `https://jamindan-sg.onrender.com${user.id_photo_path}`)}
                       style={{ 
                         width: '100%', 
                         height: '130px', 
@@ -171,7 +171,7 @@ const AdminVerifyUsers = () => {
                     >
                       {user.id_photo_path ? (
                         <img 
-                          src={user.id_photo_path.startsWith('http') ? user.id_photo_path : `https://jamindan.onrender.com${user.id_photo_path}`} 
+                          src={user.id_photo_path.startsWith('http') ? user.id_photo_path : `https://jamindan-sg.onrender.com${user.id_photo_path}`} 
                           alt="ID Document" 
                           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         />
@@ -190,7 +190,7 @@ const AdminVerifyUsers = () => {
                       Live Selfie
                     </p>
                     <div 
-                      onClick={() => user.selfie_photo_path && openImageViewer(user.selfie_photo_path.startsWith('http') ? user.selfie_photo_path : `https://jamindan.onrender.com${user.selfie_photo_path}`)}
+                      onClick={() => user.selfie_photo_path && openImageViewer(user.selfie_photo_path.startsWith('http') ? user.selfie_photo_path : `https://jamindan-sg.onrender.com${user.selfie_photo_path}`)}
                       style={{ 
                         width: '100%', 
                         height: '130px', 
@@ -210,7 +210,7 @@ const AdminVerifyUsers = () => {
                     >
                       {user.selfie_photo_path ? (
                         <img 
-                          src={user.selfie_photo_path.startsWith('http') ? user.selfie_photo_path : `https://jamindan.onrender.com${user.selfie_photo_path}`} 
+                          src={user.selfie_photo_path.startsWith('http') ? user.selfie_photo_path : `https://jamindan-sg.onrender.com${user.selfie_photo_path}`} 
                           alt="Live Selfie" 
                           style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                         />

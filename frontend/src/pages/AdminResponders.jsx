@@ -181,7 +181,7 @@ const AdminResponders = () => {
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0, flex: 1 }}>
                   {resp.avatar ? (
                     <img
-                      src={resp.avatar.startsWith('http') || resp.avatar.startsWith('data:') ? resp.avatar : `https://jamindan.onrender.com${resp.avatar}`}
+                      src={resp.avatar.startsWith('http') || resp.avatar.startsWith('data:') ? resp.avatar : `https://jamindan-sg.onrender.com${resp.avatar}`}
                       alt={resp.full_name}
                       style={{
                         width: '42px',

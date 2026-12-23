@@ -227,7 +227,7 @@ const AdminViewUser = () => {
             <div style={{ textAlign: 'center' }}>
               {profile.avatar ? (
                 <img 
-                  src={(profile.avatar.startsWith('http') || profile.avatar.startsWith('data:')) ? profile.avatar : `https://jamindan.onrender.com${profile.avatar}`} 
+                  src={(profile.avatar.startsWith('http') || profile.avatar.startsWith('data:')) ? profile.avatar : `https://jamindan-sg.onrender.com${profile.avatar}`} 
                   alt="Avatar" 
                   style={{ width: isMobile ? '90px' : '120px', height: isMobile ? '90px' : '120px', borderRadius: '50%', objectFit: 'cover', marginBottom: '14px', border: '4px solid var(--border-color)' }} 
                 />
@@ -385,10 +385,10 @@ const AdminViewUser = () => {
                         <span style={{ fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>Valid ID ({profile.id_type || 'N/A'})</span>
                         <div 
                           style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid var(--border-color)', cursor: 'zoom-in', position: 'relative' }}
-                          onClick={() => setViewImage(profile.id_photo_path.startsWith('http') ? profile.id_photo_path : `https://jamindan.onrender.com${profile.id_photo_path}`)}
+                          onClick={() => setViewImage(profile.id_photo_path.startsWith('http') ? profile.id_photo_path : `https://jamindan-sg.onrender.com${profile.id_photo_path}`)}
                         >
                           <img 
-                            src={profile.id_photo_path.startsWith('http') ? profile.id_photo_path : `https://jamindan.onrender.com${profile.id_photo_path}`} 
+                            src={profile.id_photo_path.startsWith('http') ? profile.id_photo_path : `https://jamindan-sg.onrender.com${profile.id_photo_path}`} 
                             alt="ID Document" 
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />
@@ -401,10 +401,10 @@ const AdminViewUser = () => {
                         <span style={{ fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>Live Selfie</span>
                         <div 
                           style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid var(--border-color)', cursor: 'zoom-in', position: 'relative' }}
-                          onClick={() => setViewImage(profile.selfie_photo_path.startsWith('http') ? profile.selfie_photo_path : `https://jamindan.onrender.com${profile.selfie_photo_path}`)}
+                          onClick={() => setViewImage(profile.selfie_photo_path.startsWith('http') ? profile.selfie_photo_path : `https://jamindan-sg.onrender.com${profile.selfie_photo_path}`)}
                         >
                           <img 
-                            src={profile.selfie_photo_path.startsWith('http') ? profile.selfie_photo_path : `https://jamindan.onrender.com${profile.selfie_photo_path}`} 
+                            src={profile.selfie_photo_path.startsWith('http') ? profile.selfie_photo_path : `https://jamindan-sg.onrender.com${profile.selfie_photo_path}`} 
                             alt="Selfie" 
                             style={{ width: '100%', height: '100%', objectFit: 'cover' }}
                           />

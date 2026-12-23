@@ -245,7 +245,7 @@ const UserProfile = () => {
         <div style={{ position: 'relative', flexShrink: 0 }}>
           {user?.avatar ? (
             <img 
-              src={(user.avatar.startsWith('http') || user.avatar.startsWith('data:')) ? user.avatar : `https://jamindan.onrender.com${user.avatar}`} 
+              src={(user.avatar.startsWith('http') || user.avatar.startsWith('data:')) ? user.avatar : `https://jamindan-sg.onrender.com${user.avatar}`} 
               alt={user.full_name || 'User'} 
               style={{ width: isMobile ? '72px' : '80px', height: isMobile ? '72px' : '80px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #10b981' }} 
             />
