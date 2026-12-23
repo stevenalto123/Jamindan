@@ -25,52 +25,6 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import CommandMap from './CommandMap';
 
-const AREA_OPTIONS = {
-  ALL: 'Municipality of Jamindan (All Barangays)',
-  RIVERBANK: 'Low-lying & Riverbank Barangays (Pangabuan, Jaena Norte, Agambulong, Guintas)',
-  POBLACION: 'Town Center & Poblacion Cluster (Poblacion, Esperanza, Fe, Ganzon)',
-  UPLAND: 'Upland Mountain Slope Barangays (Agbun-od, Jaena Norte, San Jose, Lucero, Linambasan)',
-  EASTERN: 'Eastern Barangays (Milan, Pasol-o, San Vicente, Santo Rosario)'
-};
-
-const NDRRMC_PRESETS = [
-  {
-    label: '🔴 Red Rainfall / Flood',
-    severity: 'extreme',
-    title: 'RED RAINFALL WARNING & FLASH FLOOD ADVISORY',
-    area: AREA_OPTIONS.RIVERBANK,
-    message: 'Torrential rainfall observed due to severe weather disturbance. Severe flooding and river overflow are expected. Residents in low-lying and landslide-prone areas must evacuate immediately to designated evacuation centers or higher ground. Keep hotlines on standby.'
-  },
-  {
-    label: '🌀 Typhoon Signal No. 3',
-    severity: 'extreme',
-    title: 'TROPICAL CYCLONE WARNING: SIGNAL NO. 3',
-    area: AREA_OPTIONS.ALL,
-    message: 'Destructive typhoon-force winds and heavy torrential rains expected within 18 hours. Secure dwellings, prepare emergency go-bags, and complete pre-emptive evacuation before nightfall. Stay tuned to MDRRMO Jamindan operations.'
-  },
-  {
-    label: '⛰️ Landslide Warning',
-    severity: 'extreme',
-    title: 'LANDSLIDE ALERT & UPLAND EVACUATION ADVISORY',
-    area: AREA_OPTIONS.UPLAND,
-    message: 'Continuous torrential rains have saturated mountain slopes with critical risk of rain-induced landslides, rockfalls, and road blockages. Residents along mountain slopes must evacuate immediately to safe designated zones.'
-  },
-  {
-    label: '🚨 Evacuation Order',
-    severity: 'severe',
-    title: 'MANDATORY EVACUATION ORDER',
-    area: AREA_OPTIONS.RIVERBANK,
-    message: 'MDRRMO Jamindan orders mandatory pre-emptive evacuation due to critical water level rise and landslide threat. Barangay DRRM committees and rescue vehicles are deployed. Move immediately to municipal evacuation centers.'
-  },
-  {
-    label: '🌧️ Weather Advisory',
-    severity: 'advisory',
-    title: 'THUNDERSTORM & HEAVY RAIN ADVISORY',
-    area: AREA_OPTIONS.ALL,
-    message: 'Moderate to heavy rainshowers with lightning and strong winds expected over Jamindan. Residents are advised to take precautionary measures against localized flash floods and avoid crossing swollen creeks.'
-  }
-];
-
 const JAMINDAN_BARANGAYS = [
   'Agambulong', 'Agbun-od', 'Agcagay', 'Aglibacao', 'Agloloway', 
   'Bayebaye', 'Caridad', 'Esperanza', 'Fe', 'Ganzon', 
@@ -80,10 +34,82 @@ const JAMINDAN_BARANGAYS = [
   'Poblacion', 'San Jose', 'San Juan', 'San Vicente', 'Santo Rosario'
 ].sort();
 
-const PRESET_SELECT_VALUES = new Set([
-  ...Object.values(AREA_OPTIONS),
-  ...JAMINDAN_BARANGAYS.map(b => `Barangay ${b}`)
-]);
+const AREA_OPTIONS = {
+  ALL: 'Municipality of Jamindan (All Barangays)',
+  RIVERBANK: 'Low-lying & Riverbank Barangays (Pangabuan, Jaena Norte, Agambulong, Guintas)',
+  POBLACION: 'Town Center & Poblacion Cluster (Poblacion, Esperanza, Fe, Ganzon)',
+  UPLAND: 'Upland Mountain Slope Barangays (Agbun-od, Jaena Norte, San Jose, Lucero, Linambasan)',
+  EASTERN: 'Eastern Barangays (Milan, Pasol-o, San Vicente, Santo Rosario)'
+};
+
+const CLUSTER_PRESETS = [
+  {
+    key: 'RIVERBANK',
+    label: '🌊 Riverbank (4)',
+    barangays: ['Agambulong', 'Guintas', 'Jaena Norte', 'Pangabuan']
+  },
+  {
+    key: 'POBLACION',
+    label: '🏛️ Poblacion (4)',
+    barangays: ['Esperanza', 'Fe', 'Ganzon', 'Poblacion']
+  },
+  {
+    key: 'UPLAND',
+    label: '⛰️ Upland (5)',
+    barangays: ['Agbun-od', 'Jaena Norte', 'Linambasan', 'Lucero', 'San Jose']
+  },
+  {
+    key: 'EASTERN',
+    label: '🧭 Eastern (4)',
+    barangays: ['Milan', 'Pasol-o', 'San Vicente', 'Santo Rosario']
+  }
+];
+
+const formatSelectedBarangays = (selected) => {
+  if (!selected || selected.length === 0) return '';
+  if (selected.length === JAMINDAN_BARANGAYS.length) return AREA_OPTIONS.ALL;
+  const ordered = JAMINDAN_BARANGAYS.filter(b => selected.includes(b));
+  if (ordered.length === 1) return `Barangay ${ordered[0]}`;
+  return `Barangays ${ordered.join(', ')}`;
+};
+
+const NDRRMC_PRESETS = [
+  {
+    label: '🔴 Red Rainfall / Flood',
+    severity: 'extreme',
+    title: 'RED RAINFALL WARNING & FLASH FLOOD ADVISORY',
+    barangays: ['Agambulong', 'Guintas', 'Jaena Norte', 'Pangabuan'],
+    message: 'Torrential rainfall observed due to severe weather disturbance. Severe flooding and river overflow are expected. Residents in low-lying and landslide-prone areas must evacuate immediately to designated evacuation centers or higher ground. Keep hotlines on standby.'
+  },
+  {
+    label: '🌀 Typhoon Signal No. 3',
+    severity: 'extreme',
+    title: 'TROPICAL CYCLONE WARNING: SIGNAL NO. 3',
+    barangays: JAMINDAN_BARANGAYS,
+    message: 'Destructive typhoon-force winds and heavy torrential rains expected within 18 hours. Secure dwellings, prepare emergency go-bags, and complete pre-emptive evacuation before nightfall. Stay tuned to MDRRMO Jamindan operations.'
+  },
+  {
+    label: '⛰️ Landslide Warning',
+    severity: 'extreme',
+    title: 'LANDSLIDE ALERT & UPLAND EVACUATION ADVISORY',
+    barangays: ['Agbun-od', 'Jaena Norte', 'Linambasan', 'Lucero', 'San Jose'],
+    message: 'Continuous torrential rains have saturated mountain slopes with critical risk of rain-induced landslides, rockfalls, and road blockages. Residents along mountain slopes must evacuate immediately to safe designated zones.'
+  },
+  {
+    label: '🚨 Evacuation Order',
+    severity: 'severe',
+    title: 'MANDATORY EVACUATION ORDER',
+    barangays: ['Agambulong', 'Guintas', 'Jaena Norte', 'Pangabuan'],
+    message: 'MDRRMO Jamindan orders mandatory pre-emptive evacuation due to critical water level rise and landslide threat. Barangay DRRM committees and rescue vehicles are deployed. Move immediately to municipal evacuation centers.'
+  },
+  {
+    label: '🌧️ Weather Advisory',
+    severity: 'advisory',
+    title: 'THUNDERSTORM & HEAVY RAIN ADVISORY',
+    barangays: JAMINDAN_BARANGAYS,
+    message: 'Moderate to heavy rainshowers with lightning and strong winds expected over Jamindan. Residents are advised to take precautionary measures against localized flash floods and avoid crossing swollen creeks.'
+  }
+];
 
 const areaMatchesAnyBarangay = (areaText) => {
   if (!areaText) return false;
@@ -110,7 +136,9 @@ const AdminDashboard = () => {
   const [broadcastTitle, setBroadcastTitle] = useState('');
   const [broadcastMessage, setBroadcastMessage] = useState('');
   const [broadcastSeverity, setBroadcastSeverity] = useState('extreme');
-  const [broadcastArea, setBroadcastArea] = useState('Municipality of Jamindan (All Barangays)');
+  const [selectedBarangays, setSelectedBarangays] = useState(() => [...JAMINDAN_BARANGAYS]);
+  const [barangaySearch, setBarangaySearch] = useState('');
+  const [broadcastArea, setBroadcastArea] = useState(AREA_OPTIONS.ALL);
   const [isCustomArea, setIsCustomArea] = useState(false);
   const [showBroadcastModal, setShowBroadcastModal] = useState(false);
   const [broadcasting, setBroadcasting] = useState(false);
@@ -118,7 +146,15 @@ const AdminDashboard = () => {
   const [clearingBroadcast, setClearingBroadcast] = useState(false);
   const [testingSiren, setTestingSiren] = useState(false);
   const lastClearedAtRef = useRef(0);
+  const selectAllBarangaysRef = useRef(null);
   const navigate = useNavigate();
+
+  useEffect(() => {
+    if (selectAllBarangaysRef.current) {
+      selectAllBarangaysRef.current.indeterminate =
+        selectedBarangays.length > 0 && selectedBarangays.length < JAMINDAN_BARANGAYS.length;
+    }
+  }, [selectedBarangays, showBroadcastModal, isCustomArea]);
 
   const handleToggleSafetyCheckin = async () => {
     setTogglingCheckin(true);
@@ -180,12 +216,50 @@ const AdminDashboard = () => {
     }
   };
 
+  const updateSelectedBarangays = (nextList) => {
+    const ordered = JAMINDAN_BARANGAYS.filter(b => nextList.includes(b));
+    setSelectedBarangays(ordered);
+    setBroadcastArea(formatSelectedBarangays(ordered));
+  };
+
+  const handleToggleBarangay = (brgy) => {
+    if (selectedBarangays.includes(brgy)) {
+      updateSelectedBarangays(selectedBarangays.filter(b => b !== brgy));
+    } else {
+      updateSelectedBarangays([...selectedBarangays, brgy]);
+    }
+  };
+
+  const handleToggleAllBarangays = () => {
+    if (selectedBarangays.length === JAMINDAN_BARANGAYS.length) {
+      updateSelectedBarangays([]);
+    } else {
+      updateSelectedBarangays([...JAMINDAN_BARANGAYS]);
+    }
+  };
+
+  const handleApplyCluster = (clusterBarangays) => {
+    if (selectedBarangays.length === JAMINDAN_BARANGAYS.length) {
+      updateSelectedBarangays(clusterBarangays);
+      return;
+    }
+    const clusterFullyChecked = clusterBarangays.every(b => selectedBarangays.includes(b));
+    if (clusterFullyChecked) {
+      updateSelectedBarangays(selectedBarangays.filter(b => !clusterBarangays.includes(b)));
+    } else {
+      updateSelectedBarangays([...selectedBarangays, ...clusterBarangays]);
+    }
+  };
+
   const handleSelectPreset = (preset) => {
     setBroadcastTitle(preset.title);
     setBroadcastMessage(preset.message);
     setBroadcastSeverity(preset.severity);
-    setBroadcastArea(preset.area);
-    setIsCustomArea(!PRESET_SELECT_VALUES.has(preset.area));
+    const presetBrgys = preset.barangays ? [...preset.barangays] : [...JAMINDAN_BARANGAYS];
+    setSelectedBarangays(presetBrgys);
+    setBroadcastArea(formatSelectedBarangays(presetBrgys));
+    setBarangaySearch('');
+    setIsCustomArea(false);
   };
 
   const fetchDashboardStats = async () => {
@@ -375,20 +449,36 @@ const AdminDashboard = () => {
   const handleBroadcast = async (e) => {
     e.preventDefault();
     if (!broadcastTitle || !broadcastMessage) return;
+    const effectiveArea = isCustomArea ? broadcastArea.trim() : formatSelectedBarangays(selectedBarangays);
+    if (!effectiveArea) {
+      alert(
+        isCustomArea
+          ? 'Please enter a target hazard area.'
+          : 'Please check at least one barangay (or select All Barangays) before transmitting.'
+      );
+      return;
+    }
     setBroadcasting(true);
     try {
       await axios.post('/api/notifications/broadcast', {
         title: broadcastTitle,
         message: broadcastMessage,
         severity: broadcastSeverity,
-        target_area: broadcastArea
+        target_area: effectiveArea
       });
-      alert('NDRRMC Emergency Alert transmitted successfully to all resident devices!');
+      const isAllSelected = !isCustomArea && selectedBarangays.length === JAMINDAN_BARANGAYS.length;
+      alert(
+        isAllSelected
+          ? 'NDRRMC Emergency Alert transmitted successfully to all resident devices!'
+          : `NDRRMC Emergency Alert transmitted successfully for ${effectiveArea}!`
+      );
       setShowBroadcastModal(false);
       setBroadcastTitle('');
       setBroadcastMessage('');
       setBroadcastSeverity('extreme');
-      setBroadcastArea('Municipality of Jamindan (All Barangays)');
+      setSelectedBarangays([...JAMINDAN_BARANGAYS]);
+      setBarangaySearch('');
+      setBroadcastArea(AREA_OPTIONS.ALL);
       setIsCustomArea(false);
       await fetchDashboardStats();
     } catch (err) {
@@ -1085,7 +1175,7 @@ const AdminDashboard = () => {
       {/* Premium NDRRMC Emergency Broadcast Modal */}
       {showBroadcastModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(10px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
-          <div style={{ background: 'var(--card-bg)', width: '100%', maxWidth: '520px', maxHeight: '90dvh', overflowY: 'auto', padding: '28px', borderRadius: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}>
+          <div style={{ background: 'var(--card-bg)', width: '100%', maxWidth: '560px', maxHeight: '90dvh', overflowY: 'auto', padding: '26px', borderRadius: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}>
             
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1264,17 +1354,24 @@ const AdminDashboard = () => {
 
               {/* Target Hazard Area */}
               <div style={{ marginBottom: '16px' }}>
-                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px' }}>
+                <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '8px', gap: '8px', flexWrap: 'wrap' }}>
                   <label style={{ fontSize: '13px', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
-                    Target Hazard Area
+                    Target Hazard Area (Barangays)
                   </label>
                   <button
                     type="button"
                     onClick={() => {
-                      setIsCustomArea(prev => !prev);
-                      if (!isCustomArea && !broadcastArea) {
-                        setBroadcastArea('');
-                      }
+                      setIsCustomArea(prev => {
+                        const nextCustom = !prev;
+                        if (nextCustom) {
+                          if (broadcastArea === AREA_OPTIONS.ALL) {
+                            setBroadcastArea('');
+                          }
+                        } else {
+                          setBroadcastArea(formatSelectedBarangays(selectedBarangays));
+                        }
+                        return nextCustom;
+                      });
                     }}
                     style={{
                       background: 'none',
@@ -1286,61 +1383,240 @@ const AdminDashboard = () => {
                       padding: 0
                     }}
                   >
-                    {isCustomArea ? '📋 Choose from Preset List' : '✍️ Type Custom Area'}
+                    {isCustomArea ? '☑️ Select Barangay Checkboxes' : '✍️ Type Custom Area'}
                   </button>
                 </div>
 
                 {!isCustomArea ? (
-                  <select
-                    value={broadcastArea}
-                    onChange={e => {
-                      if (e.target.value === '__custom__') {
-                        setIsCustomArea(true);
-                        setBroadcastArea('');
-                      } else {
-                        setBroadcastArea(e.target.value);
+                  <div style={{
+                    borderRadius: '14px',
+                    border: '1px solid var(--border-color)',
+                    background: 'var(--bg-color)',
+                    padding: '12px'
+                  }}>
+                    {/* Top Control Bar: All Barangays Checkbox + Count + Clear */}
+                    <div style={{
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'space-between',
+                      gap: '8px',
+                      flexWrap: 'wrap',
+                      paddingBottom: '10px',
+                      marginBottom: '10px',
+                      borderBottom: '1px solid var(--border-color)'
+                    }}>
+                      <label style={{
+                        display: 'inline-flex',
+                        alignItems: 'center',
+                        gap: '8px',
+                        cursor: 'pointer',
+                        userSelect: 'none',
+                        fontSize: '13px',
+                        fontWeight: '800',
+                        color: 'var(--text-main)',
+                        margin: 0
+                      }}>
+                        <input
+                          ref={selectAllBarangaysRef}
+                          type="checkbox"
+                          checked={selectedBarangays.length === JAMINDAN_BARANGAYS.length}
+                          onChange={handleToggleAllBarangays}
+                          style={{
+                            width: '16px',
+                            height: '16px',
+                            accentColor: 'var(--primary-color)',
+                            cursor: 'pointer',
+                            margin: 0
+                          }}
+                        />
+                        <span>All Barangays ({JAMINDAN_BARANGAYS.length})</span>
+                      </label>
+
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
+                        <span style={{
+                          fontSize: '11px',
+                          fontWeight: '800',
+                          padding: '3px 9px',
+                          borderRadius: '999px',
+                          backgroundColor: selectedBarangays.length === 0
+                            ? 'rgba(220, 38, 38, 0.14)'
+                            : selectedBarangays.length === JAMINDAN_BARANGAYS.length
+                              ? 'rgba(22, 163, 74, 0.15)'
+                              : 'rgba(37, 99, 235, 0.15)',
+                          color: selectedBarangays.length === 0
+                            ? '#dc2626'
+                            : selectedBarangays.length === JAMINDAN_BARANGAYS.length
+                              ? '#16a34a'
+                              : '#2563eb'
+                        }}>
+                          {selectedBarangays.length} / {JAMINDAN_BARANGAYS.length} selected
+                        </span>
+
+                        {selectedBarangays.length > 0 && (
+                          <button
+                            type="button"
+                            onClick={() => updateSelectedBarangays([])}
+                            style={{
+                              padding: '3px 9px',
+                              borderRadius: '8px',
+                              border: '1px solid var(--border-color)',
+                              background: 'var(--card-bg)',
+                              color: 'var(--text-light)',
+                              fontSize: '11px',
+                              fontWeight: '700',
+                              cursor: 'pointer'
+                            }}
+                          >
+                            Clear
+                          </button>
+                        )}
+                      </div>
+                    </div>
+
+                    {/* Quick Zone Cluster Chips */}
+                    <div style={{ display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: '6px', marginBottom: '10px' }}>
+                      <span style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-light)', marginRight: '2px' }}>
+                        Quick Zones:
+                      </span>
+                      {CLUSTER_PRESETS.map(cluster => {
+                        const isClusterActive =
+                          selectedBarangays.length < JAMINDAN_BARANGAYS.length &&
+                          cluster.barangays.every(b => selectedBarangays.includes(b));
+                        return (
+                          <button
+                            key={cluster.key}
+                            type="button"
+                            onClick={() => handleApplyCluster(cluster.barangays)}
+                            style={{
+                              padding: '4px 10px',
+                              borderRadius: '999px',
+                              border: isClusterActive ? '1.5px solid var(--primary-color)' : '1px solid var(--border-color)',
+                              background: isClusterActive ? 'rgba(22, 163, 74, 0.15)' : 'var(--card-bg)',
+                              color: 'var(--text-main)',
+                              fontSize: '11px',
+                              fontWeight: '700',
+                              cursor: 'pointer',
+                              transition: 'all 0.15s ease'
+                            }}
+                          >
+                            {cluster.label}
+                          </button>
+                        );
+                      })}
+                    </div>
+
+                    {/* Quick Barangay Filter Input */}
+                    <div style={{ position: 'relative', marginBottom: '10px' }}>
+                      <input
+                        type="text"
+                        value={barangaySearch}
+                        onChange={e => setBarangaySearch(e.target.value)}
+                        placeholder="🔍 Filter barangay name..."
+                        aria-label="Filter barangays"
+                        style={{
+                          width: '100%',
+                          padding: '8px 30px 8px 12px',
+                          borderRadius: '10px',
+                          border: '1px solid var(--border-color)',
+                          background: 'var(--card-bg)',
+                          color: 'var(--text-main)',
+                          fontSize: '13px',
+                          fontWeight: '600',
+                          boxSizing: 'border-box'
+                        }}
+                      />
+                      {barangaySearch && (
+                        <button
+                          type="button"
+                          onClick={() => setBarangaySearch('')}
+                          aria-label="Clear barangay search"
+                          style={{
+                            position: 'absolute',
+                            right: '8px',
+                            top: '50%',
+                            transform: 'translateY(-50%)',
+                            background: 'none',
+                            border: 'none',
+                            color: 'var(--text-light)',
+                            cursor: 'pointer',
+                            padding: '2px',
+                            display: 'flex',
+                            alignItems: 'center'
+                          }}
+                        >
+                          <X size={14} />
+                        </button>
+                      )}
+                    </div>
+
+                    {/* Scrollable 30-Barangay Checkbox Grid */}
+                    {(() => {
+                      const query = barangaySearch.trim().toLowerCase();
+                      const filteredBarangays = query
+                        ? JAMINDAN_BARANGAYS.filter(b => b.toLowerCase().includes(query))
+                        : JAMINDAN_BARANGAYS;
+                      if (filteredBarangays.length === 0) {
+                        return (
+                          <div style={{ padding: '16px 8px', textAlign: 'center', fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>
+                            No barangay found matching "{barangaySearch}".
+                          </div>
+                        );
                       }
-                    }}
-                    style={{
-                      width: '100%',
-                      padding: '12px 14px',
-                      borderRadius: '12px',
-                      border: '1px solid var(--border-color)',
-                      background: 'var(--bg-color)',
-                      fontSize: '14px',
-                      fontWeight: '700',
-                      color: 'var(--text-main)',
-                      cursor: 'pointer'
-                    }}
-                  >
-                    <optgroup label="📍 General / Municipal-wide">
-                      <option value={AREA_OPTIONS.ALL}>{AREA_OPTIONS.ALL}</option>
-                    </optgroup>
-                    <optgroup label="🌊 Riverbank & Flood-Prone Clusters">
-                      <option value={AREA_OPTIONS.RIVERBANK}>
-                        {AREA_OPTIONS.RIVERBANK}
-                      </option>
-                      <option value={AREA_OPTIONS.POBLACION}>
-                        {AREA_OPTIONS.POBLACION}
-                      </option>
-                    </optgroup>
-                    <optgroup label="⛰️ Upland & Mountain Landslide Clusters">
-                      <option value={AREA_OPTIONS.UPLAND}>
-                        {AREA_OPTIONS.UPLAND}
-                      </option>
-                      <option value={AREA_OPTIONS.EASTERN}>
-                        {AREA_OPTIONS.EASTERN}
-                      </option>
-                    </optgroup>
-                    <optgroup label="🏘️ All 30 Individual Barangays">
-                      {JAMINDAN_BARANGAYS.map(b => (
-                        <option key={b} value={`Barangay ${b}`}>Barangay {b}</option>
-                      ))}
-                    </optgroup>
-                    <optgroup label="✍️ Custom Specific Location">
-                      <option value="__custom__">✍️ Custom Specific Sitio / Purok / Street...</option>
-                    </optgroup>
-                  </select>
+                      return (
+                        <div style={{
+                          display: 'grid',
+                          gridTemplateColumns: 'repeat(auto-fill, minmax(120px, 1fr))',
+                          gap: '6px',
+                          maxHeight: '196px',
+                          overflowY: 'auto',
+                          paddingRight: '2px'
+                        }}>
+                          {filteredBarangays.map(brgy => {
+                            const isChecked = selectedBarangays.includes(brgy);
+                            return (
+                              <label
+                                key={brgy}
+                                style={{
+                                  display: 'flex',
+                                  alignItems: 'center',
+                                  gap: '8px',
+                                  padding: '8px 10px',
+                                  borderRadius: '10px',
+                                  border: isChecked ? '1.5px solid var(--primary-color)' : '1px solid var(--border-color)',
+                                  background: isChecked ? 'rgba(22, 163, 74, 0.12)' : 'var(--card-bg)',
+                                  color: 'var(--text-main)',
+                                  fontSize: '12.5px',
+                                  fontWeight: isChecked ? '700' : '500',
+                                  cursor: 'pointer',
+                                  userSelect: 'none',
+                                  transition: 'all 0.15s ease',
+                                  margin: 0,
+                                  minWidth: 0
+                                }}
+                              >
+                                <input
+                                  type="checkbox"
+                                  checked={isChecked}
+                                  onChange={() => handleToggleBarangay(brgy)}
+                                  style={{
+                                    width: '15px',
+                                    height: '15px',
+                                    accentColor: 'var(--primary-color)',
+                                    cursor: 'pointer',
+                                    flexShrink: 0,
+                                    margin: 0
+                                  }}
+                                />
+                                <span style={{ overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }}>
+                                  {brgy}
+                                </span>
+                              </label>
+                            );
+                          })}
+                        </div>
+                      );
+                    })()}
+                  </div>
                 ) : (
                   <div>
                     <input
@@ -1369,10 +1645,30 @@ const AdminDashboard = () => {
 
                 {/* Target Audience Delivery Badge */}
                 {(() => {
+                  const noBarangaySelected = !isCustomArea && selectedBarangays.length === 0;
+                  if (noBarangaySelected) {
+                    return (
+                      <div style={{
+                        marginTop: '8px',
+                        padding: '9px 12px',
+                        borderRadius: '10px',
+                        backgroundColor: 'rgba(220, 38, 38, 0.1)',
+                        border: '1px solid rgba(220, 38, 38, 0.35)',
+                        fontSize: '11px',
+                        color: '#dc2626',
+                        display: 'flex',
+                        alignItems: 'center',
+                        gap: '6px',
+                        fontWeight: '700'
+                      }}>
+                        <span>⚠️</span>
+                        <span>Please check at least one barangay above (or select All Barangays) to transmit this alert.</span>
+                      </div>
+                    );
+                  }
                   const isMunicipalWide =
-                    !broadcastArea ||
-                    broadcastArea.toLowerCase().includes('all barangays') ||
-                    !areaMatchesAnyBarangay(broadcastArea);
+                    (!isCustomArea && selectedBarangays.length === JAMINDAN_BARANGAYS.length) ||
+                    (isCustomArea && (!broadcastArea || broadcastArea.toLowerCase().includes('all barangays') || !areaMatchesAnyBarangay(broadcastArea)));
                   return (
                     <div style={{
                       marginTop: '8px',
@@ -1383,15 +1679,18 @@ const AdminDashboard = () => {
                       fontSize: '11px',
                       color: 'var(--text-main)',
                       display: 'flex',
-                      alignItems: 'center',
+                      alignItems: 'flex-start',
                       gap: '6px',
-                      fontWeight: '600'
+                      fontWeight: '600',
+                      lineHeight: '1.4'
                     }}>
                       <span>{isMunicipalWide ? '📢' : '🎯'}</span>
                       <span>
                         {isMunicipalWide
-                          ? 'Municipal-wide: All residents, responders, and admins across Jamindan will receive this alert.'
-                          : `Targeted Delivery: Only residents registered in ${broadcastArea} (plus all on-duty Responders & Admins) will receive this alert.`
+                          ? 'Municipal-wide (All 30 Barangays): All residents, responders, and admins across Jamindan will receive this alert.'
+                          : !isCustomArea
+                            ? `Targeted Delivery (${selectedBarangays.length} ${selectedBarangays.length === 1 ? 'barangay' : 'barangays'}): Only residents registered in ${broadcastArea} (plus all on-duty Responders & Admins) will receive this alert.`
+                            : `Targeted Delivery: Only residents registered in ${broadcastArea} (plus all on-duty Responders & Admins) will receive this alert.`
                         }
                       </span>
                     </div>
@@ -1445,7 +1744,7 @@ const AdminDashboard = () => {
                     {broadcastTitle || 'Alert Title'}
                   </div>
                   <div style={{ fontSize: '11px', color: 'var(--text-light)', marginTop: '2px' }}>
-                    📍 <strong>{broadcastArea}</strong>
+                    📍 <strong>{broadcastArea || 'No barangay selected'}</strong>
                   </div>
                   <div style={{ fontSize: '12px', color: 'var(--text-main)', marginTop: '4px', lineHeight: '1.4' }}>
                     {broadcastMessage || 'Message content...'}
@@ -1500,14 +1799,15 @@ const AdminDashboard = () => {
                     color: 'white', 
                     fontWeight: '800', 
                     fontSize: '14px', 
-                    cursor: 'pointer', 
+                    cursor: (broadcasting || (!isCustomArea && selectedBarangays.length === 0)) ? 'not-allowed' : 'pointer', 
+                    opacity: (broadcasting || (!isCustomArea && selectedBarangays.length === 0)) ? 0.6 : 1,
                     display: 'flex', 
                     justifyContent: 'center', 
                     alignItems: 'center', 
                     gap: '8px',
                     boxShadow: broadcastSeverity === 'extreme' ? '0 4px 15px rgba(220, 38, 38, 0.4)' : 'none'
                   }} 
-                  disabled={broadcasting}
+                  disabled={broadcasting || (!isCustomArea && selectedBarangays.length === 0)}
                 >
                   {broadcasting ? (
                     <><div style={{ width: '16px', height: '16px', border: '2px solid white', borderTopColor: 'transparent', borderRadius: '50%', animation: 'spin 1s linear infinite' }}></div> Transmitting...</>
