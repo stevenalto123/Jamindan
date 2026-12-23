@@ -22,10 +22,17 @@ export const SocketProvider = ({ children }) => {
     if (!token) {
       roomRefCountsRef.current.clear();
       pendingAcksRef.current.clear();
+      if (socketRef.current) {
+        socketRef.current.disconnect();
+        socketRef.current = null;
+      }
+      setSocket(null);
+      setIsConnected(false);
+      return;
     }
 
     const activeSocket = createAuthSocket({
-      token: token || null,
+      token,
       transports: ['websocket', 'polling']
     });
     socketRef.current = activeSocket;

@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, lazy, Suspense } from 'react';
 import { 
   BrowserRouter as Router, 
   Routes, 
@@ -21,38 +21,61 @@ import NotificationHandler from './components/NotificationHandler';
 import EmergencyBroadcastHandler from './components/EmergencyBroadcastHandler';
 import { syncOfflineQueue, syncOfflineIncidentDraft } from './utils/offlineQueue';
 
-// Pages
-import Login from './pages/Login';
-import Register from './pages/Register';
-import ForgotPassword from './pages/ForgotPassword';
-import ResetPassword from './pages/ResetPassword';
-import ResidentDashboard from './pages/ResidentDashboard';
-import ReportIncident from './pages/ReportIncident';
-import IncidentList from './pages/IncidentList';
-import TrackStatus from './pages/TrackStatus';
-import NewsUpdates from './pages/NewsUpdates';
-import AdminDashboard from './pages/AdminDashboard';
-import UserManagement from './pages/UserManagement';
-import CommandMap from './pages/CommandMap';
-import AdminVehicles from './pages/AdminVehicles';
-import AdminAnalytics from './pages/AdminAnalytics';
+// Route-level code-splitting (React.lazy) — keeps /login and first paint ultra-lean
+const Login = lazy(() => import('./pages/Login'));
+const Register = lazy(() => import('./pages/Register'));
+const ForgotPassword = lazy(() => import('./pages/ForgotPassword'));
+const ResetPassword = lazy(() => import('./pages/ResetPassword'));
+const ResidentDashboard = lazy(() => import('./pages/ResidentDashboard'));
+const ReportIncident = lazy(() => import('./pages/ReportIncident'));
+const IncidentList = lazy(() => import('./pages/IncidentList'));
+const TrackStatus = lazy(() => import('./pages/TrackStatus'));
+const NewsUpdates = lazy(() => import('./pages/NewsUpdates'));
+const AdminDashboard = lazy(() => import('./pages/AdminDashboard'));
+const UserManagement = lazy(() => import('./pages/UserManagement'));
+const CommandMap = lazy(() => import('./pages/CommandMap'));
+const AdminVehicles = lazy(() => import('./pages/AdminVehicles'));
+const AdminAnalytics = lazy(() => import('./pages/AdminAnalytics'));
 
 // Subpages
-import EmergencyTips from './pages/EmergencyTips';
-import NotificationsPage from './pages/NotificationsPage';
-import UserProfile from './pages/UserProfile';
-import AdminResponders from './pages/AdminResponders';
-import SystemLogs from './pages/SystemLogs';
-import AdminVerifyUsers from './pages/AdminVerifyUsers';
-import AdminViewUser from './pages/AdminViewUser';
-import MoreMenu from './pages/MoreMenu';
+const EmergencyTips = lazy(() => import('./pages/EmergencyTips'));
+const NotificationsPage = lazy(() => import('./pages/NotificationsPage'));
+const UserProfile = lazy(() => import('./pages/UserProfile'));
+const AdminResponders = lazy(() => import('./pages/AdminResponders'));
+const SystemLogs = lazy(() => import('./pages/SystemLogs'));
+const AdminVerifyUsers = lazy(() => import('./pages/AdminVerifyUsers'));
+const AdminViewUser = lazy(() => import('./pages/AdminViewUser'));
+const MoreMenu = lazy(() => import('./pages/MoreMenu'));
 
-// New Pages
-import Household from './pages/Household';
-import EvacuationCenters from './pages/EvacuationCenters';
-import Hotlines from './pages/Hotlines';
-import DownloadApp from './pages/DownloadApp';
-import Settings from './pages/Settings';
+// Community & Utility Pages
+const Household = lazy(() => import('./pages/Household'));
+const EvacuationCenters = lazy(() => import('./pages/EvacuationCenters'));
+const Hotlines = lazy(() => import('./pages/Hotlines'));
+const DownloadApp = lazy(() => import('./pages/DownloadApp'));
+const Settings = lazy(() => import('./pages/Settings'));
+
+const RouteLoader = () => (
+  <div style={{
+    display: 'flex',
+    minHeight: '55vh',
+    width: '100%',
+    alignItems: 'center',
+    justifyContent: 'center',
+    flexDirection: 'column',
+    gap: '12px',
+    color: 'var(--text-light)'
+  }}>
+    <div style={{
+      border: '3px solid var(--border-color)',
+      borderTop: '3px solid var(--primary-color)',
+      borderRadius: '50%',
+      width: '32px',
+      height: '32px',
+      animation: 'spin 0.9s linear infinite'
+    }} />
+    <span style={{ fontSize: '13px', fontWeight: '600' }}>Loading...</span>
+  </div>
+);
 
 // Protected Route Wrapper
 const ProtectedRoute = ({ children, allowedRoles }) => {
@@ -267,13 +290,39 @@ const AppLayout = ({ children }) => {
 
   const path = location.pathname;
 
-  // Sync Live Location (All Users for Geofence Evacuation)
+  // Throttled Live Location Sync (prevents 60 req/min GPS write spam & battery drain)
   useEffect(() => {
-    if (!user) return;
+    if (!user?.id) return;
 
     let watchId = null;
     let cancelled = false;
-    const sendLocation = async (latitude, longitude) => {
+    let lastSentAt = 0;
+    let lastLat = null;
+    let lastLng = null;
+    const isResponder = user.role === 'Responder';
+    const MIN_INTERVAL_MS = isResponder ? 15000 : 60000;
+    const MIN_DISTANCE_M = isResponder ? 20 : 50;
+
+    const haversineMeters = (lat1, lng1, lat2, lng2) => {
+      const toRad = (deg) => (deg * Math.PI) / 180;
+      const R = 6371000;
+      const dLat = toRad(lat2 - lat1);
+      const dLng = toRad(lng2 - lng1);
+      const a = Math.sin(dLat / 2) ** 2 + Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2;
+      return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a));
+    };
+
+    const sendLocation = async (latitude, longitude, force = false) => {
+      const now = Date.now();
+      if (!force) {
+        if (now - lastSentAt < MIN_INTERVAL_MS) return;
+        if (lastLat !== null && lastLng !== null && haversineMeters(lastLat, lastLng, latitude, longitude) < MIN_DISTANCE_M) {
+          return;
+        }
+      }
+      lastSentAt = now;
+      lastLat = latitude;
+      lastLng = longitude;
       try {
         await axios.put('/api/auth/location', { latitude, longitude });
       } catch (err) {
@@ -284,7 +333,6 @@ const AppLayout = ({ children }) => {
     const initTracking = async () => {
       if (window.Capacitor) {
         try {
-          // Request permissions natively on Android/iOS
           const perm = await Geolocation.checkPermissions();
           if (perm.location !== 'granted') {
             const req = await Geolocation.requestPermissions();
@@ -292,16 +340,15 @@ const AppLayout = ({ children }) => {
           }
           if (cancelled) return;
           
-          // Get initial
-          const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true });
+          const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: isResponder });
           if (cancelled) return;
-          sendLocation(pos.coords.latitude, pos.coords.longitude);
+          sendLocation(pos.coords.latitude, pos.coords.longitude, true);
 
-          // Watch
+          // Continuous high-frequency watch only for on-duty Responders; Residents/Admins sync on initial load + movement >= 50m / 60s
           const nativeWatchId = await Geolocation.watchPosition(
-            { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
+            { enableHighAccuracy: isResponder, timeout: 15000, maximumAge: 15000 },
             (pos, err) => {
-              if (!cancelled && pos) sendLocation(pos.coords.latitude, pos.coords.longitude);
+              if (!cancelled && pos) sendLocation(pos.coords.latitude, pos.coords.longitude, false);
             }
           );
           if (cancelled) {
@@ -314,18 +361,19 @@ const AppLayout = ({ children }) => {
         } catch (e) {
           console.warn('Native GPS tracking failed', e);
         }
-      } else {
-        if (navigator.geolocation) {
-          navigator.geolocation.getCurrentPosition(
-            (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude); },
-            (err) => console.warn('Initial GPS query failed', err),
-            { enableHighAccuracy: true, maximumAge: 0 }
-          );
+      } else if (navigator.geolocation) {
+        navigator.geolocation.getCurrentPosition(
+          (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude, true); },
+          (err) => console.warn('Initial GPS query failed', err),
+          { enableHighAccuracy: isResponder, maximumAge: 15000, timeout: 10000 }
+        );
 
+        // Only maintain continuous watchPosition for Responders (keeps Residents & Admins off continuous GPS battery/DB drain)
+        if (isResponder) {
           watchId = navigator.geolocation.watchPosition(
-            (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude); },
+            (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude, false); },
             (err) => console.warn('GPS movement watch failed', err),
-            { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
+            { enableHighAccuracy: true, timeout: 15000, maximumAge: 15000 }
           );
         }
       }
@@ -341,7 +389,7 @@ const AppLayout = ({ children }) => {
         navigator.geolocation.clearWatch(watchId);
       }
     };
-  }, [user]);
+  }, [user?.id, user?.role]);
 
     // Global Audio Alarm is now handled by NotificationHandler
   if (path === '/dashboard') {
@@ -594,6 +642,7 @@ function App() {
             <SystemProvider>
               <Router>
               <EmergencyBroadcastHandler />
+              <Suspense fallback={<RouteLoader />}>
             <Routes>
               {/* Public Routes */}
               <Route path="/" element={<RootRedirect />} />
@@ -763,6 +812,7 @@ function App() {
               {/* Redirects */}
               <Route path="*" element={<Navigate to="/login" replace />} />
             </Routes>
+              </Suspense>
           </Router>
         </SystemProvider>
       </LanguageProvider>

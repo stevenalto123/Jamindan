@@ -122,8 +122,16 @@ const LiveStreamViewer = ({ incidentId }) => {
       const actualMime = recorder.mimeType || mimeType || 'video/webm';
       recordedChunksRef.current = [];
 
+      const MAX_RECORD_BYTES = 55 * 1024 * 1024; // 55MB RAM & upload safety cap
+      let recordedBytes = 0;
+
       recorder.ondataavailable = (e) => {
         if (e.data && e.data.size > 0) {
+          if (recordedBytes + e.data.size > MAX_RECORD_BYTES) {
+            try { if (recorder.state === 'recording') recorder.stop(); } catch (stopErr) {}
+            return;
+          }
+          recordedBytes += e.data.size;
           recordedChunksRef.current.push(e.data);
         }
       };
@@ -408,6 +416,7 @@ const LiveStreamViewer = ({ incidentId }) => {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         try { mediaRecorderRef.current.stop(); } catch (e) {}
       }
+      recordedChunksRef.current = [];
       socket.off('disconnect', handleSocketDisconnect);
       socket.off('room-joined', handleRoomJoined);
       socket.off('room-error', handleRoomError);

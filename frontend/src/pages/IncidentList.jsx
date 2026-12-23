@@ -78,8 +78,20 @@ const IncidentList = () => {
 
   useEffect(() => {
     fetchIncidents(false);
-    const interval = setInterval(() => fetchIncidents(true), 3000);
-    return () => clearInterval(interval);
+    // Socket.IO handles instant incident updates; keep 30s visibility-aware fallback poll
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchIncidents(true);
+      }
+    }, 30000);
+    const handleVisibility = () => {
+      if (!document.hidden) fetchIncidents(true);
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, [fetchIncidents]);
 
   // When search is cleared from a prior non-empty value, refetch list immediately
@@ -92,13 +104,21 @@ const IncidentList = () => {
 
   useEffect(() => {
     if (!socket) return;
-    const handleRefresh = () => fetchIncidents(true);
+    let debounceTimer = null;
+    const handleRefresh = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        fetchIncidents(true);
+      }, 350);
+    };
     socket.on('new-incident', handleRefresh);
     socket.on('sos-panic-alert', handleRefresh);
     socket.on('incident-status-updated', handleRefresh);
     socket.on('responder-dispatched', handleRefresh);
     socket.on('agency-handoff', handleRefresh);
     return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
       socket.off('new-incident', handleRefresh);
       socket.off('sos-panic-alert', handleRefresh);
       socket.off('incident-status-updated', handleRefresh);

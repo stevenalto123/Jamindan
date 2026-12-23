@@ -3,7 +3,7 @@ const router = express.Router();
 const bcrypt = require('bcryptjs');
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
-const { authRequired, requireRole, getJwtSecret } = require('../middleware/auth');
+const { authRequired, requireRole, getJwtSecret, invalidateAuthCache } = require('../middleware/auth');
 const multer = require('multer');
 const path = require('path');
 const fs = require('fs');
@@ -130,8 +130,8 @@ router.post('/register', authLimiter, upload.fields([
       return res.status(400).json({ message: 'Username or Email is already registered' });
     }
 
-    const salt = bcrypt.genSaltSync(10);
-    const password_hash = bcrypt.hashSync(password, salt);
+    const salt = await bcrypt.genSalt(10);
+    const password_hash = await bcrypt.hash(password, salt);
 
     await db.execute(`
       INSERT INTO users (
@@ -171,8 +171,8 @@ router.post('/login', authLimiter, async (req, res) => {
       return res.status(401).json({ message: 'Invalid username or password' });
     }
 
-    // Verify password BEFORE returning account status errors to prevent unauthenticated status enumeration
-    const passwordMatch = bcrypt.compareSync(password, user.password_hash);
+    // Verify password asynchronously (non-blocking event loop) BEFORE returning account status errors
+    const passwordMatch = await bcrypt.compare(password, user.password_hash);
     if (!passwordMatch) {
       await db.logAudit(`Failed login attempt`, username.trim().toLowerCase(), req.ip);
       return res.status(401).json({ message: 'Invalid username or password' });
@@ -352,7 +352,7 @@ router.put('/profile', authRequired, async (req, res) => {
 
     if (nextEmail) {
       const [duplicateEmails] = await db.execute(
-        'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
+        'SELECT id FROM users WHERE email = ? AND id != ? LIMIT 1',
         [nextEmail, req.user.id]
       );
       if (duplicateEmails.length > 0) {
@@ -413,13 +413,13 @@ router.put('/change-password', authRequired, async (req, res) => {
       return res.status(404).json({ message: 'User not found' });
     }
 
-    const passwordMatch = bcrypt.compareSync(currentPassword, user.password_hash);
+    const passwordMatch = await bcrypt.compare(currentPassword, user.password_hash);
     if (!passwordMatch) {
       return res.status(400).json({ message: 'Incorrect current password' });
     }
 
-    const salt = bcrypt.genSaltSync(10);
-    const newHash = bcrypt.hashSync(newPassword, salt);
+    const salt = await bcrypt.genSalt(10);
+    const newHash = await bcrypt.hash(newPassword, salt);
 
     await db.execute('UPDATE users SET password_hash = ? WHERE id = ?', [newHash, req.user.id]);
     await db.logAudit(`Password changed successfully`, req.user.username, req.ip);
@@ -501,6 +501,7 @@ router.put('/verify-user/:userId', authRequired, requireRole('Admin'), async (re
 
     if (action === 'approve') {
       await db.execute('UPDATE users SET is_verified = 1 WHERE id = ?', [userId]);
+      invalidateAuthCache(userId);
       await db.logAudit(`Verified user account ID: ${userId}`, req.user.username, req.ip);
 
       // Send Approval Email
@@ -531,6 +532,7 @@ router.put('/verify-user/:userId', authRequired, requireRole('Admin'), async (re
         return res.status(400).json({ message: 'Only pending Resident accounts can be rejected.' });
       }
       await db.execute('DELETE FROM users WHERE id = ? AND role = ? AND is_verified = 0', [userId, 'Resident']);
+      invalidateAuthCache(userId);
       await db.logAudit(`Rejected and deleted user account ID: ${userId}`, req.user.username, req.ip);
 
       // Send Rejection Email

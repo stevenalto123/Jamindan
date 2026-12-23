@@ -199,29 +199,43 @@ router.post('/broadcast', requireRole(['Admin']), async (req, res) => {
 
     let broadcastId = batchKey;
     if (targetedUsers.length > 0) {
-      // Bulk insert notifications ONLY for targeted users (and Responders/Admins)
-      const insertValues = targetedUsers.map(u => [u.id, title, formattedBody, `broadcast:${severity}:${batchKey}`, null]);
-      await db.query(
-        'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
-        [insertValues]
-      );
+      // Chunked bulk insert notifications (500 rows/chunk to stay well below max_allowed_packet)
+      const CHUNK_SIZE = 500;
+      for (let i = 0; i < targetedUsers.length; i += CHUNK_SIZE) {
+        const chunk = targetedUsers.slice(i, i + CHUNK_SIZE);
+        const insertValues = chunk.map(u => [u.id, title, formattedBody, `broadcast:${severity}:${batchKey}`, null]);
+        await db.query(
+          'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
+          [insertValues]
+        );
+      }
 
-      // Dispatch Web Push in parallel strictly to targeted users
-      const pushPromises = targetedUsers
-        .filter(u => u.push_subscription)
-        .map(async (u) => {
-          try {
-            const subscription = JSON.parse(u.push_subscription);
-            await webpush.sendNotification(subscription, payload);
-            return true;
-          } catch (err) {
-            console.warn(`Failed to push to user ${u.id}:`, err.message);
-            return false;
-          }
-        });
-
-      const pushResults = await Promise.allSettled(pushPromises);
-      sentCount = pushResults.filter(r => r.status === 'fulfilled' && r.value === true).length;
+      // Dispatch Web Push in bounded batches of 20 and purge expired 410/404 subscriptions
+      const pushTargets = targetedUsers.filter(u => u.push_subscription);
+      const expiredIds = [];
+      for (let i = 0; i < pushTargets.length; i += 20) {
+        const batch = pushTargets.slice(i, i + 20);
+        const batchResults = await Promise.allSettled(
+          batch.map(async (u) => {
+            try {
+              const subscription = JSON.parse(u.push_subscription);
+              await webpush.sendNotification(subscription, payload);
+              return true;
+            } catch (err) {
+              if (err && (err.statusCode === 410 || err.statusCode === 404)) {
+                expiredIds.push(u.id);
+              } else {
+                console.warn(`Failed to push to user ${u.id}:`, err.message);
+              }
+              return false;
+            }
+          })
+        );
+        sentCount += batchResults.filter(r => r.status === 'fulfilled' && r.value === true).length;
+      }
+      if (expiredIds.length > 0) {
+        db.query('UPDATE users SET push_subscription = NULL WHERE id IN (?)', [expiredIds]).catch(() => {});
+      }
     }
 
     const io = req.app.get('io');
@@ -452,32 +466,56 @@ router.post('/safety-checkin', async (req, res) => {
   }
 });
 
-// Get Safety Check-In Summary & Current User Status
+// Get Safety Check-In Summary & Current User Status (parallelized via Promise.all)
 router.get('/safety-checkins', async (req, res) => {
   try {
-    const [counts] = await db.query(`
-      SELECT 
-        SUM(CASE WHEN status = 'Safe' THEN 1 ELSE 0 END) as safeCount,
-        SUM(CASE WHEN status = 'At Evacuation Center' THEN 1 ELSE 0 END) as evacuatedCount,
-        SUM(CASE WHEN status = 'Needs Assistance' THEN 1 ELSE 0 END) as needsHelpCount
-      FROM safety_checkins
-    `);
+    const isStaff = req.user.role === 'Admin' || req.user.role === 'Responder';
 
-    const [myRows] = await db.query(
-      'SELECT status, note, updated_at FROM safety_checkins WHERE user_id = ?',
-      [req.user.id]
-    );
-
-    // Check if safety check-in is currently active (respects explicit setting in system_settings)
-    let isCheckinActive = false;
-    try {
-      const [settingRows] = await db.query(
+    const [
+      countsResult,
+      [myRows],
+      settingRowsResult,
+      recentCheckins
+    ] = await Promise.all([
+      isStaff
+        ? db.query(`
+            SELECT 
+              SUM(CASE WHEN status = 'Safe' THEN 1 ELSE 0 END) as safeCount,
+              SUM(CASE WHEN status = 'At Evacuation Center' THEN 1 ELSE 0 END) as evacuatedCount,
+              SUM(CASE WHEN status = 'Needs Assistance' THEN 1 ELSE 0 END) as needsHelpCount
+            FROM safety_checkins
+          `).then(([rows]) => rows[0] || {})
+        : Promise.resolve({ safeCount: 0, evacuatedCount: 0, needsHelpCount: 0 }),
+      db.query(
+        'SELECT status, note, updated_at FROM safety_checkins WHERE user_id = ?',
+        [req.user.id]
+      ),
+      db.query(
         "SELECT setting_value FROM system_settings WHERE setting_key = 'safety_checkin_active'"
-      );
-      if (settingRows && settingRows.length > 0) {
-        isCheckinActive = settingRows[0].setting_value === 'true';
-      } else {
-        // Fallback: If not explicitly configured yet, check if there is an active emergency broadcast
+      ).then(([rows]) => rows).catch(() => []),
+      isStaff
+        ? db.query(`
+            SELECT s.id, s.user_id, s.status, s.note, s.updated_at,
+                   u.full_name, u.barangay, u.phone
+            FROM safety_checkins s
+            JOIN users u ON s.user_id = u.id
+            ORDER BY 
+              CASE 
+                WHEN s.status = 'Needs Assistance' THEN 1 
+                WHEN s.status = 'At Evacuation Center' THEN 2 
+                ELSE 3 
+              END ASC,
+              s.updated_at DESC
+            LIMIT 200
+          `).then(([rows]) => rows)
+        : Promise.resolve([])
+    ]);
+
+    let isCheckinActive = false;
+    if (settingRowsResult && settingRowsResult.length > 0) {
+      isCheckinActive = settingRowsResult[0].setting_value === 'true';
+    } else {
+      try {
         const [activeBroadcasts] = await db.query(`
           SELECT id FROM notifications 
           WHERE reference_type LIKE 'broadcast:%' 
@@ -487,36 +525,17 @@ router.get('/safety-checkins', async (req, res) => {
         if (activeBroadcasts && activeBroadcasts.length > 0) {
           isCheckinActive = true;
         }
+      } catch (sErr) {
+        console.warn('Could not check safety check-in active status:', sErr.message);
       }
-    } catch (sErr) {
-      console.warn('Could not check safety check-in active status:', sErr.message);
-    }
-
-    let recentCheckins = [];
-    if (req.user.role === 'Admin' || req.user.role === 'Responder') {
-      const [recentRows] = await db.query(`
-        SELECT s.id, s.user_id, s.status, s.note, s.updated_at,
-               u.full_name, u.barangay, u.phone
-        FROM safety_checkins s
-        JOIN users u ON s.user_id = u.id
-        ORDER BY 
-          CASE 
-            WHEN s.status = 'Needs Assistance' THEN 1 
-            WHEN s.status = 'At Evacuation Center' THEN 2 
-            ELSE 3 
-          END ASC,
-          s.updated_at DESC
-        LIMIT 200
-      `);
-      recentCheckins = recentRows;
     }
 
     return res.json({
       isCheckinActive,
       summary: {
-        safeCount: Number(counts[0]?.safeCount || 0),
-        evacuatedCount: Number(counts[0]?.evacuatedCount || 0),
-        needsHelpCount: Number(counts[0]?.needsHelpCount || 0)
+        safeCount: Number(countsResult?.safeCount || 0),
+        evacuatedCount: Number(countsResult?.evacuatedCount || 0),
+        needsHelpCount: Number(countsResult?.needsHelpCount || 0)
       },
       myCheckin: myRows[0] || null,
       recentCheckins

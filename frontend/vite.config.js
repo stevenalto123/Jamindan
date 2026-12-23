@@ -20,7 +20,7 @@ export default defineConfig({
     react(),
     VitePWA({
       registerType: 'autoUpdate',
-      includeAssets: ['logo.png', 'icon-192.png', 'icon-512.png', 'apple-touch-icon.png'],
+      includeAssets: ['apple-touch-icon.png'],
       manifest: {
         name: 'Jamindan Emergency Response Community Platform',
         short_name: 'Jamindan Emergency',
@@ -57,9 +57,25 @@ export default defineConfig({
       },
       workbox: {
         importScripts: ['/push-sw.js'],
-        maximumFileSizeToCacheInBytes: 5 * 1024 * 1024, // 5 MiB limit for MapLibre chunk
-        globPatterns: ['**/*.{js,css,html,png,svg,ico,wav}'],
+        maximumFileSizeToCacheInBytes: 2 * 1024 * 1024,
+        // Precache core app shell & UI icons only; lazy chunks & large audio load on demand via runtimeCaching
+        globPatterns: ['**/*.{js,css,html,svg,ico}'],
+        globIgnores: ['**/vendor-recharts-*.js', '**/vendor-leaflet-*.js'],
         runtimeCaching: [
+          {
+            urlPattern: /\.(?:png|jpg|jpeg|webp|wav|mp3)$/i,
+            handler: 'CacheFirst',
+            options: {
+              cacheName: 'static-media-cache',
+              expiration: {
+                maxEntries: 30,
+                maxAgeSeconds: 60 * 60 * 24 * 30 // 30 days
+              },
+              cacheableResponse: {
+                statuses: [0, 200]
+              }
+            }
+          },
           {
             urlPattern: /^https:\/\/fonts\.googleapis\.com\/.*/i,
             handler: 'CacheFirst',
@@ -106,6 +122,20 @@ export default defineConfig({
       }
     })
   ],
+  build: {
+    rollupOptions: {
+      output: {
+        manualChunks(id) {
+          if (!id.includes('node_modules')) return;
+          if (id.includes('recharts') || id.includes('d3-')) return 'vendor-recharts';
+          if (id.includes('leaflet')) return 'vendor-leaflet';
+          if (id.includes('socket.io-client') || id.includes('engine.io')) return 'vendor-socket';
+          if (id.includes('lucide-react')) return 'vendor-icons';
+          if (id.includes('react-dom') || id.includes('react-router') || id.includes('/react/')) return 'vendor-react';
+        }
+      }
+    }
+  },
   server: {
     port: 5173,
     host: true,

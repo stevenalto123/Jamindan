@@ -262,8 +262,16 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
           recorderMimeTypeRef.current = actualMime;
           recordedChunksRef.current = [];
 
+          const MAX_RECORD_BYTES = 55 * 1024 * 1024; // 55MB cap to prevent OOM & stay under 60MB upload limit
+          let recordedBytes = 0;
+
           recorder.ondataavailable = (e) => {
             if (e.data && e.data.size > 0) {
+              if (recordedBytes + e.data.size > MAX_RECORD_BYTES) {
+                try { if (recorder.state === 'recording') recorder.stop(); } catch (stopErr) {}
+                return;
+              }
+              recordedBytes += e.data.size;
               recordedChunksRef.current.push(e.data);
             }
           };
@@ -301,6 +309,7 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         try { mediaRecorderRef.current.stop(); } catch (e) {}
       }
+      recordedChunksRef.current = [];
 
       socket.off('disconnect', handleSocketDisconnect);
       socket.off('room-joined', handleRoomJoined);

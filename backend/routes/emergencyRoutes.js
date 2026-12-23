@@ -9,6 +9,7 @@ router.use(authRequired);
 router.get('/evacuation-centers', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM evacuation_centers ORDER BY status DESC, name ASC');
+    res.set('Cache-Control', 'private, max-age=120');
     return res.json(rows);
   } catch (error) {
     console.error('Fetch evacuation centers error:', error);
@@ -20,6 +21,7 @@ router.get('/evacuation-centers', async (req, res) => {
 router.get('/hotlines', async (req, res) => {
   try {
     const [rows] = await db.query('SELECT * FROM hotlines ORDER BY barangay ASC, agency_name ASC');
+    res.set('Cache-Control', 'private, max-age=120');
     return res.json(rows);
   } catch (error) {
     console.error('Fetch hotlines error:', error);

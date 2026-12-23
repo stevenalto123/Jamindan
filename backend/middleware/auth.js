@@ -21,6 +21,44 @@ const getJwtSecret = () => {
   return 'dev_only_local_jwt_secret';
 };
 
+// Bounded 20-second TTL cache for user auth status (explicitly evicted on deactivation/role/verify/delete)
+const AUTH_CACHE_TTL_MS = 20 * 1000;
+const AUTH_CACHE_MAX_SIZE = 2000;
+const authUserCache = new Map();
+
+const invalidateAuthCache = (userId) => {
+  if (userId === undefined || userId === null) {
+    authUserCache.clear();
+    return;
+  }
+  authUserCache.delete(Number(userId));
+  authUserCache.delete(String(userId));
+};
+
+const getActiveUserById = async (userId) => {
+  const key = Number(userId);
+  if (!Number.isFinite(key)) return null;
+
+  const now = Date.now();
+  const cached = authUserCache.get(key);
+  if (cached && cached.expiresAt > now) {
+    return cached.user;
+  }
+
+  const [rows] = await db.execute(
+    'SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?',
+    [key]
+  );
+  const user = rows[0] || null;
+
+  if (authUserCache.size >= AUTH_CACHE_MAX_SIZE) {
+    const oldestKey = authUserCache.keys().next().value;
+    if (oldestKey !== undefined) authUserCache.delete(oldestKey);
+  }
+  authUserCache.set(key, { user, expiresAt: now + AUTH_CACHE_TTL_MS });
+  return user;
+};
+
 const authRequired = async (req, res, next) => {
   const authHeader = req.headers['authorization'];
   if (!authHeader) {
@@ -35,9 +73,8 @@ const authRequired = async (req, res, next) => {
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     
-    // Verify user still exists, is active, and (if Resident) is verified in DB
-    const [rows] = await db.execute('SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?', [decoded.id]);
-    const user = rows[0];
+    // Verify user still exists, is active, and (if Resident) is verified (cached 20s, evicted immediately on status/role change)
+    const user = await getActiveUserById(decoded.id);
 
     if (!user) {
       return res.status(401).json({ message: 'User no longer exists' });
@@ -79,5 +116,7 @@ const requireRole = (allowedRoles) => {
 module.exports = {
   authRequired,
   requireRole,
-  getJwtSecret
+  getJwtSecret,
+  getActiveUserById,
+  invalidateAuthCache
 };

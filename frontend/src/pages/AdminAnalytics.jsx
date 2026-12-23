@@ -70,7 +70,6 @@ const AdminAnalytics = () => {
     }
     if (selectedBarangay !== 'All') params.append('barangay', selectedBarangay);
     if (selectedAgency !== 'All') params.append('agency', selectedAgency);
-    params.append('_t', Date.now().toString());
     return params.toString();
   };
 

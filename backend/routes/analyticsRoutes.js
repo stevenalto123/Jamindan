@@ -13,14 +13,14 @@ const buildFilterConditions = (query, tableAlias = 'i') => {
   const params = [];
 
   if (startDate && endDate) {
-    conditions.push(`DATE(${tableAlias}.created_at) BETWEEN DATE(?) AND DATE(?)`);
-    params.push(startDate, endDate);
+    conditions.push(`${tableAlias}.created_at >= ? AND ${tableAlias}.created_at < DATE_ADD(?, INTERVAL 1 DAY)`);
+    params.push(`${startDate} 00:00:00`, `${endDate} 00:00:00`);
   } else if (startDate) {
-    conditions.push(`DATE(${tableAlias}.created_at) >= DATE(?)`);
-    params.push(startDate);
+    conditions.push(`${tableAlias}.created_at >= ?`);
+    params.push(`${startDate} 00:00:00`);
   } else if (endDate) {
-    conditions.push(`DATE(${tableAlias}.created_at) <= DATE(?)`);
-    params.push(endDate);
+    conditions.push(`${tableAlias}.created_at < DATE_ADD(?, INTERVAL 1 DAY)`);
+    params.push(`${endDate} 00:00:00`);
   } else if (period === 'today') {
     // Use exact PST (+08:00) day boundaries converted to UTC timestamps so 00:00-07:59 PST is never missed
     const todayPst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
@@ -62,39 +62,38 @@ router.get('/summary', async (req, res) => {
       LEFT JOIN users r ON i.responder_id = r.id
     `;
 
-    const [totalRows] = await db.query(`SELECT COUNT(*) as count ${baseJoin} ${whereClause}`, params);
-    
-    const resolvedWhere = whereClause 
-      ? `${whereClause} AND i.status = 'Resolved'` 
-      : "WHERE i.status = 'Resolved'";
-    const [resolvedRows] = await db.query(`SELECT COUNT(*) as count ${baseJoin} ${resolvedWhere}`, params);
-
-    const activeWhere = whereClause 
-      ? `${whereClause} AND i.status NOT IN ('Resolved', 'False Alarm')` 
-      : "WHERE i.status NOT IN ('Resolved', 'False Alarm')";
-    const [activeRows] = await db.query(`SELECT COUNT(*) as count ${baseJoin} ${activeWhere}`, params);
-    
-    // Average response time in minutes
+    // Combine all 3 counts into 1 single-pass aggregate query and run in parallel with avg response time
     const respWhere = whereClause 
       ? `${whereClause} AND h.status IN ('In Progress', 'Responding', 'On Scene', 'Resolved')`
       : "WHERE h.status IN ('In Progress', 'Responding', 'On Scene', 'Resolved')";
 
-    const [responseRows] = await db.query(`
-      SELECT AVG(TIMESTAMPDIFF(MINUTE, i.created_at, h.created_at)) as avg_mins
-      ${baseJoin}
-      JOIN incident_status_history h ON i.id = h.incident_id
-      ${respWhere}
-      AND h.id = (
-        SELECT MIN(id) FROM incident_status_history 
-        WHERE incident_id = i.id AND status IN ('In Progress', 'Responding', 'On Scene', 'Resolved')
-      )
-    `, params);
+    const [[kpiRows], [responseRows]] = await Promise.all([
+      db.query(`
+        SELECT
+          COUNT(*) as total,
+          SUM(CASE WHEN i.status = 'Resolved' THEN 1 ELSE 0 END) as resolved,
+          SUM(CASE WHEN i.status NOT IN ('Resolved', 'False Alarm') THEN 1 ELSE 0 END) as active
+        ${baseJoin}
+        ${whereClause}
+      `, params),
+      db.query(`
+        SELECT AVG(TIMESTAMPDIFF(MINUTE, i.created_at, h.created_at)) as avg_mins
+        ${baseJoin}
+        JOIN incident_status_history h ON i.id = h.incident_id
+        ${respWhere}
+        AND h.id = (
+          SELECT MIN(id) FROM incident_status_history 
+          WHERE incident_id = i.id AND status IN ('In Progress', 'Responding', 'On Scene', 'Resolved')
+        )
+      `, params)
+    ]);
 
+    const kpi = kpiRows[0] || {};
     return res.json({
-      total: totalRows[0].count,
-      resolved: resolvedRows[0].count,
-      active: activeRows[0].count,
-      avgResponseMinutes: responseRows[0].avg_mins ? Math.round(responseRows[0].avg_mins) : 0
+      total: Number(kpi.total || 0),
+      resolved: Number(kpi.resolved || 0),
+      active: Number(kpi.active || 0),
+      avgResponseMinutes: responseRows[0]?.avg_mins ? Math.round(responseRows[0].avg_mins) : 0
     });
   } catch (error) {
     console.error('Analytics summary error:', error);
@@ -137,6 +136,8 @@ router.get('/heatmap', async (req, res) => {
       LEFT JOIN users r ON i.responder_id = r.id
       WHERE i.location_lat IS NOT NULL AND i.location_lng IS NOT NULL
       ${whereExtra}
+      ORDER BY i.created_at DESC
+      LIMIT 1000
     `, params);
     
     const heatData = rows.map(r => [r.location_lat, r.location_lng, 1]);
@@ -169,6 +170,7 @@ router.get('/reports/master-log', async (req, res) => {
       LEFT JOIN users r ON i.responder_id = r.id
       ${whereClause}
       ORDER BY i.created_at DESC
+      LIMIT 1000
     `;
 
     const [rows] = await db.query(query, params);
@@ -272,6 +274,7 @@ router.get('/reports/casualty-damage', async (req, res) => {
       LEFT JOIN users r ON i.responder_id = r.id
       ${whereClause}
       ORDER BY i.created_at DESC
+      LIMIT 1000
     `;
 
     const [rows] = await db.query(query, params);

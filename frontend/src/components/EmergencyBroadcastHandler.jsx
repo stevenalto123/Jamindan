@@ -534,8 +534,8 @@ const EmergencyBroadcastHandler = () => {
 
   return (
     <>
-      <audio id="broadcast-siren-audio" ref={sirenRef} src="/siren.wav" preload="auto" loop style={{ display: 'none' }}></audio>
-      <audio id="broadcast-chime-audio" ref={chimeRef} src="/chime.wav" preload="auto" loop style={{ display: 'none' }}></audio>
+      <audio id="broadcast-siren-audio" ref={sirenRef} src="/siren.wav" preload="none" loop style={{ display: 'none' }}></audio>
+      <audio id="broadcast-chime-audio" ref={chimeRef} src="/chime.wav" preload="none" loop style={{ display: 'none' }}></audio>
 
       {activeBroadcast && (() => {
         const severity = activeBroadcast.severity || 'extreme';

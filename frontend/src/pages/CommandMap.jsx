@@ -1,15 +1,18 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useRef, useState, useMemo, useCallback } from 'react';
 import { useNavigate } from 'react-router-dom';
 import axios from 'axios';
 import L from 'leaflet';
+import 'leaflet/dist/leaflet.css';
 import { ShieldAlert, AlertCircle, ArrowLeft, RefreshCw, Layers, Maximize, Minimize, Map as MapIcon, Globe, Moon, Sun } from 'lucide-react';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 import { useLanguage } from '../context/LanguageContext';
 import { hapticTap } from '../utils/haptics';
 import { escapeHtml } from '../utils/escapeHtml';
 
 const CommandMap = ({ isWidget = false }) => {
   const { user } = useAuth();
+  const { socket } = useSocket();
   const { t } = useLanguage();
   const navigate = useNavigate();
   
@@ -78,26 +81,27 @@ const CommandMap = ({ isWidget = false }) => {
   };
 
 
-  const fetchData = async () => {
+  const fetchData = useCallback(async () => {
     try {
-      const incRes = await axios.get('/api/incidents', {
-        params: { status: 'Pending,Acknowledged,Responding,On Scene', limit: 100 }
-      });
+      const [incRes, resRes] = await Promise.all([
+        axios.get('/api/incidents', {
+          params: { status: 'Pending,Acknowledged,Responding,On Scene', limit: 100 }
+        }),
+        axios.get('/api/users', {
+          params: { role: 'Responder', is_on_duty: 1, limit: 100, fields: 'map' }
+        })
+      ]);
       setIncidents(Array.isArray(incRes.data) ? incRes.data : []);
-
-      const resRes = await axios.get('/api/users', {
-        params: { role: 'Responder', is_on_duty: 1, limit: 100 }
-      });
       setResponders(resRes.data.users || []);
-      
       setLastRefreshed(new Date());
       setLoading(false);
     } catch (err) {
       console.error('Failed to fetch command map data:', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
+    let initResizeTimer = null;
     if (!mapRef.current && mapContainerRef.current) {
       // Fix for React StrictMode re-mounting
       if (mapContainerRef.current._leaflet_id) {
@@ -122,16 +126,27 @@ const CommandMap = ({ isWidget = false }) => {
       responderLayerRef.current = L.layerGroup().addTo(mapRef.current);
 
       // Force a resize check in case flex layout delayed the container dimensions
-      setTimeout(() => {
+      initResizeTimer = setTimeout(() => {
         if (mapRef.current) mapRef.current.invalidateSize();
       }, 250);
     }
     
     fetchData();
-    const interval = setInterval(fetchData, 5000); 
+    // Socket.IO pushes incident changes; keep 30s visibility-aware fallback poll for responder GPS
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchData();
+      }
+    }, 30000);
+    const handleVisibility = () => {
+      if (!document.hidden) fetchData();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
     
     return () => {
+      if (initResizeTimer) clearTimeout(initResizeTimer);
       clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
       incidentMarkersRef.current.clear();
       responderMarkersRef.current.clear();
       if (mapRef.current) {
@@ -142,7 +157,32 @@ const CommandMap = ({ isWidget = false }) => {
         mapContainerRef.current._leaflet_id = null;
       }
     };
-  }, []);
+  }, [fetchData]);
+
+  useEffect(() => {
+    if (!socket) return;
+    let debounceTimer = null;
+    const handleLiveUpdate = () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      debounceTimer = setTimeout(() => {
+        debounceTimer = null;
+        fetchData();
+      }, 400);
+    };
+    socket.on('new-incident', handleLiveUpdate);
+    socket.on('sos-panic-alert', handleLiveUpdate);
+    socket.on('incident-status-updated', handleLiveUpdate);
+    socket.on('responder-dispatched', handleLiveUpdate);
+    socket.on('agency-handoff', handleLiveUpdate);
+    return () => {
+      if (debounceTimer) clearTimeout(debounceTimer);
+      socket.off('new-incident', handleLiveUpdate);
+      socket.off('sos-panic-alert', handleLiveUpdate);
+      socket.off('incident-status-updated', handleLiveUpdate);
+      socket.off('responder-dispatched', handleLiveUpdate);
+      socket.off('agency-handoff', handleLiveUpdate);
+    };
+  }, [socket, fetchData]);
 
   useEffect(() => {
     if (mapRef.current) {
@@ -240,20 +280,20 @@ const CommandMap = ({ isWidget = false }) => {
     }
   }, [isMobile, isPseudoFullscreen, isFullscreen]);
 
-  const filteredIncidents = incidents.filter(inc => {
+  const filteredIncidents = useMemo(() => incidents.filter(inc => {
     if (agencyFilter === 'ALL') return true;
     const lead = (inc.lead_agency || '').toUpperCase();
     return lead === agencyFilter || (!inc.lead_agency && agencyFilter === 'MDRRMO');
-  });
+  }), [incidents, agencyFilter]);
 
-  const filteredResponders = responders.filter(resp => {
+  const filteredResponders = useMemo(() => responders.filter(resp => {
     if (agencyFilter === 'ALL') return true;
     const ag = (resp.agency_type || '').toUpperCase();
     if (agencyFilter === 'BFP') return ag === 'BFP' || ag === 'FIRE';
     if (agencyFilter === 'RHU') return ag === 'RHU' || ag === 'MEDICAL' || ag === 'HEALTH';
     if (agencyFilter === 'MDRRMO') return ag === 'MDRRMO' || ag === 'RESCUE' || !ag;
     return true;
-  });
+  }), [responders, agencyFilter]);
 
   useEffect(() => {
     window.__goToIncident = (incId) => navigate(`/incidents/${incId}`);
@@ -960,4 +1000,4 @@ const CommandMap = ({ isWidget = false }) => {
   );
 };
 
-export default CommandMap;
+export default React.memo(CommandMap);

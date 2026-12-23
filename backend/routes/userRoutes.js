@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const db = require('../config/db');
-const { authRequired, requireRole } = require('../middleware/auth');
+const { authRequired, requireRole, invalidateAuthCache } = require('../middleware/auth');
 const { createImageUpload } = require('../config/cloudinary');
 
 const upload = createImageUpload(10);
@@ -60,21 +60,21 @@ router.post('/', requireRole(['Admin']), upload.fields([
   }
 
   try {
-    // Check if username exists
-    const [existing] = await db.execute('SELECT id FROM users WHERE LOWER(username) = ?', [cleanUsername]);
+    // Check username and email in parallel (indexed equality lookup, case-insensitive collation)
+    const [[existing], [existingEmail]] = await Promise.all([
+      db.execute('SELECT id FROM users WHERE username = ? LIMIT 1', [cleanUsername]),
+      db.execute('SELECT id FROM users WHERE email = ? LIMIT 1', [finalEmail])
+    ]);
     if (existing[0]) {
       return res.status(409).json({ message: 'Username is already taken' });
     }
-
-    // Check if email exists (return 409 instead of crashing 500 on UNIQUE constraint)
-    const [existingEmail] = await db.execute('SELECT id FROM users WHERE LOWER(email) = ?', [finalEmail]);
     if (existingEmail[0]) {
       return res.status(409).json({ message: 'Email address is already registered to another user' });
     }
 
     const bcrypt = require('bcryptjs');
-    const salt = bcrypt.genSaltSync(10);
-    const password_hash = bcrypt.hashSync(password, salt);
+    const salt = await bcrypt.genSalt(10);
+    const password_hash = await bcrypt.hash(password, salt);
 
     const finalAgency = role === 'Responder' ? (agency_type || null) : null;
     const finalDob = date_of_birth || null;
@@ -164,21 +164,35 @@ router.get('/', requireRole(['Admin', 'Responder']), async (req, res) => {
       baseQuery += ' WHERE ' + conditions.join(' AND ');
     }
 
-    // Get total count for pagination
-    const countQuery = `SELECT COUNT(*) as count ${baseQuery}`;
-    const [countResult] = await db.query(countQuery, params);
-    const totalCount = countResult[0].count;
+    // Lightweight map-only projection skips COUNT(*) and KYC blobs for fast CommandMap refreshes
+    if (req.query.fields === 'map') {
+      const mapQuery = `
+        SELECT id, username, role, agency_type, full_name, phone, barangay, is_active, is_on_duty, current_lat, current_lng
+        ${baseQuery}
+        ORDER BY is_on_duty DESC, id ASC
+        LIMIT ? OFFSET ?
+      `;
+      const [users] = await db.query(mapQuery, [...params, limit, offset]);
+      return res.json({
+        users,
+        pagination: { total: users.length, page, limit, totalPages: 1 }
+      });
+    }
 
-    // Get paginated users (only Admin receives KYC ID/selfie document paths)
+    // Run total count & paginated data in parallel (2 sequential -> 1 RTT)
     const kycFields = req.user.role === 'Admin' ? ', id_photo_path, selfie_photo_path, id_type' : '';
+    const countQuery = `SELECT COUNT(*) as count ${baseQuery}`;
     const dataQuery = `
       SELECT id, username, role, agency_type, full_name, age, date_of_birth, phone, barangay, avatar, is_active, is_on_duty, current_lat, current_lng, created_at${kycFields}
       ${baseQuery}
       ORDER BY created_at DESC
       LIMIT ? OFFSET ?
     `;
-    const dataParams = [...params, limit, offset];
-    const [users] = await db.query(dataQuery, dataParams);
+    const [[countResult], [users]] = await Promise.all([
+      db.query(countQuery, params),
+      db.query(dataQuery, [...params, limit, offset])
+    ]);
+    const totalCount = countResult[0].count;
 
     return res.json({
       users,
@@ -223,6 +237,7 @@ router.get('/:id/profile', requireRole(['Admin']), async (req, res) => {
         FROM incidents
         WHERE reporter_id = ?
         ORDER BY created_at DESC
+        LIMIT 100
       `, [id]);
       incidents = incidentRows;
     } else if (user.role === 'Responder' || user.role === 'Admin') {
@@ -231,6 +246,7 @@ router.get('/:id/profile', requireRole(['Admin']), async (req, res) => {
         FROM incidents
         WHERE responder_id = ?
         ORDER BY created_at DESC
+        LIMIT 100
       `, [id]);
       incidents = incidentRows;
     }
@@ -297,6 +313,7 @@ router.put('/:id', requireRole(['Admin']), async (req, res) => {
     params.push(id);
 
     await db.execute(query, params);
+    invalidateAuthCache(id);
 
     await db.logAudit(`User details/role updated for @${targetUser ? targetUser.username : id} (Role: ${role}, Agency: ${finalAgency || 'N/A'})`, req.user.username, req.ip);
     return res.json({ message: 'User updated successfully' });
@@ -324,6 +341,7 @@ router.put('/:id/status', requireRole(['Admin']), async (req, res) => {
     const targetUser = rows[0];
 
     await db.execute('UPDATE users SET is_active = ? WHERE id = ?', [is_active, id]);
+    invalidateAuthCache(id);
     const action = is_active === 1 ? 'activated' : 'deactivated';
 
     if (is_active === 0) {
@@ -366,19 +384,12 @@ router.delete('/:id', requireRole(['Admin']), async (req, res) => {
       }
     }
 
-    // Prevent accidental cascade erasure of emergency incident logs, timelines, chat transcripts, or orphaned vehicles
-    const [incidentCountRows] = await db.query(
-      'SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ? OR responder_id = ?',
-      [id, id]
-    );
-    const [historyCountRows] = await db.query(
-      'SELECT COUNT(*) as count FROM incident_status_history WHERE updated_by = ?',
-      [id]
-    );
-    const [chatCountRows] = await db.query(
-      'SELECT COUNT(*) as count FROM incident_chats WHERE sender_id = ?',
-      [id]
-    );
+    // Prevent accidental cascade erasure (all 3 checks run in parallel)
+    const [[incidentCountRows], [historyCountRows], [chatCountRows]] = await Promise.all([
+      db.query('SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ? OR responder_id = ?', [id, id]),
+      db.query('SELECT COUNT(*) as count FROM incident_status_history WHERE updated_by = ?', [id]),
+      db.query('SELECT COUNT(*) as count FROM incident_chats WHERE sender_id = ?', [id])
+    ]);
     const totalLinkedRecords =
       Number(incidentCountRows[0]?.count || 0) +
       Number(historyCountRows[0]?.count || 0) +
@@ -390,6 +401,7 @@ router.delete('/:id', requireRole(['Admin']), async (req, res) => {
     }
 
     await db.execute('DELETE FROM users WHERE id = ?', [id]);
+    invalidateAuthCache(id);
     const io = req.app.get('io');
     if (io && typeof io.in === 'function') {
       io.in(`user:${id}`).disconnectSockets(true);

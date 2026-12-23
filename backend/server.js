@@ -4,7 +4,7 @@ const express = require('express');
 const cors = require('cors');
 const jwt = require('jsonwebtoken');
 const db = require('./config/db'); // ensure DB tables initialized & seeded - triggered schema sync
-const { getJwtSecret } = require('./middleware/auth');
+const { getJwtSecret, getActiveUserById } = require('./middleware/auth');
 const http = require('http');
 const { Server } = require('socket.io');
 
@@ -72,7 +72,8 @@ app.use(cors({
     if (isOriginAllowed(origin)) return callback(null, true);
     return callback(new Error('CORS Policy violation: unauthorized origin'), false);
   },
-  credentials: true
+  credentials: true,
+  maxAge: 86400
 }));
 
 // Harden Express headers & payload limits
@@ -85,9 +86,9 @@ app.use((req, res, next) => {
   next();
 });
 
-// Body parsing middleware (capped at 5MB to prevent DoS while supporting profile avatars)
-app.use(express.json({ limit: '5mb' }));
-app.use(express.urlencoded({ extended: true, limit: '5mb' }));
+// Body parsing middleware (capped at 1MB to prevent payload DoS while supporting JSON forms)
+app.use(express.json({ limit: '1mb' }));
+app.use(express.urlencoded({ extended: true, limit: '1mb' }));
 
 // Rate Limiting Security
 const rateLimit = require('express-rate-limit');
@@ -104,8 +105,8 @@ const globalLimiter = rateLimit({
 // Apply Global Limiter to all API routes
 app.use('/api', globalLimiter);
 
-// Serve uploaded files statically
-app.use('/uploads', express.static(path.join(__dirname, 'uploads')));
+// Serve uploaded files statically with 7-day HTTP cache
+app.use('/uploads', express.static(path.join(__dirname, 'uploads'), { maxAge: '7d', etag: true }));
 
 // Import Routes
 const authRoutes = require('./routes/authRoutes');
@@ -155,17 +156,13 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Helper: verify JWT and confirm user is active & verified in TiDB
+// Helper: verify JWT and confirm user is active & verified (uses shared 20s auth cache)
 const verifySocketUserFromToken = async (token) => {
   if (!token || typeof token !== 'string') return null;
   try {
     const decoded = jwt.verify(token, getJwtSecret());
     if (!decoded || !decoded.id) return null;
-    const [rows] = await db.execute(
-      'SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?',
-      [decoded.id]
-    );
-    const user = rows[0];
+    const user = await getActiveUserById(decoded.id);
     if (!user || !user.is_active) return null;
     if (user.role === 'Resident' && !user.is_verified) return null;
     return {
@@ -182,11 +179,7 @@ const verifySocketUserFromToken = async (token) => {
 const verifyActiveSocketUser = async (userId) => {
   if (!userId) return null;
   try {
-    const [rows] = await db.execute(
-      'SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?',
-      [userId]
-    );
-    const user = rows[0];
+    const user = await getActiveUserById(userId);
     if (!user || !user.is_active) return null;
     if (user.role === 'Resident' && !user.is_verified) return null;
     return {

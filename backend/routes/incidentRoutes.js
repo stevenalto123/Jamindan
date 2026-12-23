@@ -27,6 +27,40 @@ const isValidCloudinaryVideoUrl = (rawUrl) => {
   }
 };
 
+const sendWebPushesBatched = async (recipients, payloadStr, batchSize = 20) => {
+  const pushTargets = (recipients || []).filter(r => r && r.push_subscription);
+  if (pushTargets.length === 0) return 0;
+
+  let sentCount = 0;
+  const expiredIds = [];
+
+  for (let i = 0; i < pushTargets.length; i += batchSize) {
+    const batch = pushTargets.slice(i, i + batchSize);
+    const results = await Promise.allSettled(
+      batch.map(async (r) => {
+        try {
+          const subscription = JSON.parse(r.push_subscription);
+          await webpush.sendNotification(subscription, payloadStr);
+          return true;
+        } catch (err) {
+          if (err && (err.statusCode === 410 || err.statusCode === 404)) {
+            expiredIds.push(r.id);
+          } else {
+            console.warn(`Web Push failed for user ${r.id}:`, err.message);
+          }
+          return false;
+        }
+      })
+    );
+    sentCount += results.filter(r => r.status === 'fulfilled' && r.value === true).length;
+  }
+
+  if (expiredIds.length > 0) {
+    db.query('UPDATE users SET push_subscription = NULL WHERE id IN (?)', [expiredIds]).catch(() => {});
+  }
+  return sentCount;
+};
+
 const emitToIncidentScope = (io, incidentId, reporterId, event, payload) => {
   if (!io) return;
   let target = io.to('role:Admin').to('role:Responder').to(`incident-${incidentId}`);
@@ -178,7 +212,7 @@ router.post('/', authRequired, requireRole(['Resident', 'Admin', 'Responder']), 
     const [reporterRows] = await db.query("SELECT full_name, phone, barangay FROM users WHERE id = ?", [req.user.id]);
     const reporter = reporterRows[0] || {};
 
-    const incidentId = await db.transaction(async (conn) => {
+    const { incidentId, adminRecipients } = await db.transaction(async (conn) => {
       // 1. Create Incident
       const [incidentResult] = await conn.execute(`
         INSERT INTO incidents (code, reporter_id, type, lead_agency, description, details, photo_path, location_lat, location_lng, location_address, status)
@@ -187,45 +221,38 @@ router.post('/', authRequired, requireRole(['Resident', 'Admin', 'Responder']), 
 
       const insId = incidentResult.insertId;
 
-      // 2. Insert Status History Log
-      await conn.execute(`
-        INSERT INTO incident_status_history (incident_id, status, comment, updated_by)
-        VALUES (?, 'Pending', 'Incident report submitted.', ?)
-      `, [insId, req.user.id]);
+      // 2. Insert Status History Log & fetch active Admins in parallel
+      const [, [recipients]] = await Promise.all([
+        conn.execute(`
+          INSERT INTO incident_status_history (incident_id, status, comment, updated_by)
+          VALUES (?, 'Pending', 'Incident report submitted.', ?)
+        `, [insId, req.user.id]),
+        conn.query("SELECT id, role, agency_type, push_subscription FROM users WHERE role = 'Admin' AND is_active = 1")
+      ]);
 
-      // 3. Fetch Potential Recipients (Only Admins get the initial report broadcast now)
-      const [recipients] = await conn.query("SELECT id, role, agency_type, push_subscription FROM users WHERE role = 'Admin' AND is_active = 1");
-
-      for (const recipient of recipients) {
-        // App Notification
-        await conn.execute(`
-          INSERT INTO notifications (user_id, title, message, reference_type, reference_id)
-          VALUES (?, 'New Emergency Report', ?, 'incident', ?)
-        `, [
-          recipient.id,
-          `A new ${type} report (${code}) has been reported by ${reporter.full_name || 'a Resident'}.`,
-          insId
-        ]);
-
-        // Web Push Notification
-        if (recipient.push_subscription) {
-          try {
-            const subscription = JSON.parse(recipient.push_subscription);
-            const payload = JSON.stringify({
-              title: `🚨 URGENT: ${type}`,
-              body: `Incident ${code} reported by ${reporter.full_name || 'Resident'} at ${address || 'GPS Location'}!`,
-              icon: '/logo.png',
-              url: '/incidents'
-            });
-            await webpush.sendNotification(subscription, payload);
-          } catch (pushErr) {
-            console.error('Failed to send push notification to user', recipient.id, pushErr.message);
-          }
-        }
+      // 3. Bulk-insert app notifications (1 query instead of N; Web Push dispatched AFTER commit)
+      if (recipients.length > 0) {
+        const notifMsg = `A new ${type} report (${code}) has been reported by ${reporter.full_name || 'a Resident'}.`;
+        const notifValues = recipients.map(r => [r.id, 'New Emergency Report', notifMsg, 'incident', insId]);
+        await conn.query(
+          'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
+          [notifValues]
+        );
       }
 
-      return insId;
+      return { incidentId: insId, adminRecipients: recipients };
     });
+
+    // Fire Web Push notifications outside the DB transaction so external HTTP latency never holds DB locks
+    if (adminRecipients.length > 0) {
+      const pushPayload = JSON.stringify({
+        title: `🚨 URGENT: ${type}`,
+        body: `Incident ${code} reported by ${reporter.full_name || 'Resident'} at ${address || 'GPS Location'}!`,
+        icon: '/icon-192.png',
+        url: '/incidents'
+      });
+      sendWebPushesBatched(adminRecipients, pushPayload).catch(() => {});
+    }
 
     await db.logAudit(`Incident reported: ${code} (${type})`, req.user.username, req.ip);
     
@@ -345,22 +372,17 @@ router.get('/', authRequired, async (req, res) => {
       query += ' WHERE ' + conditions.join(' AND ');
     }
 
-    // Push closed incidents ('Resolved' & 'False Alarm') to the bottom; active emergencies float to the top
-    const keywordRegex = '(unconscious|bleeding|fire|trapped|armed|heart attack|stroke|not breathing|critical|severe|gun|knife|suicide|explosion)';
-    if (req.user.role !== 'Resident') {
-      query += ` ORDER BY 
-        CASE WHEN i.status IN ('Resolved', 'False Alarm') THEN 2 ELSE 1 END ASC,
-        CASE WHEN i.status NOT IN ('Resolved', 'False Alarm') AND i.description REGEXP '${keywordRegex}' THEN 1 ELSE 2 END ASC, 
-        i.created_at DESC`;
-    } else {
-      query += ` ORDER BY 
-        CASE WHEN i.status IN ('Resolved', 'False Alarm') THEN 2 ELSE 1 END ASC, 
-        i.created_at DESC`;
-    }
+    // Push closed incidents ('Resolved' & 'False Alarm') to the bottom; apply bounded limit for scalability
+    const parsedLimit = Math.min(500, Math.max(1, parseInt(req.query.limit, 10) || 250));
+    query += ` ORDER BY 
+      CASE WHEN i.status IN ('Resolved', 'False Alarm') THEN 2 ELSE 1 END ASC, 
+      i.created_at DESC
+      LIMIT ?`;
+    params.push(parsedLimit);
 
     const [incidents] = await db.query(query, params);
     
-    // Epic Feature 4: Smart Incident Prioritization Algorithm
+    // Epic Feature 4: Smart Incident Prioritization Algorithm (computed cleanly in JS instead of SQL REGEXP full-text scan)
     const criticalKeywords = /(unconscious|bleeding|fire|trapped|armed|heart attack|stroke|not breathing|critical|severe|gun|knife|suicide|explosion)/i;
     
     const processedIncidents = incidents.map(inc => {
@@ -372,6 +394,18 @@ router.get('/', authRequired, async (req, res) => {
       }
       return { ...inc, priority };
     });
+
+    if (req.user.role !== 'Resident') {
+      processedIncidents.sort((a, b) => {
+        const aClosed = (a.status === 'Resolved' || a.status === 'False Alarm') ? 2 : 1;
+        const bClosed = (b.status === 'Resolved' || b.status === 'False Alarm') ? 2 : 1;
+        if (aClosed !== bClosed) return aClosed - bClosed;
+        const aCrit = a.priority === 'CRITICAL' ? 1 : 2;
+        const bCrit = b.priority === 'CRITICAL' ? 1 : 2;
+        if (aCrit !== bCrit) return aCrit - bCrit;
+        return new Date(b.created_at).getTime() - new Date(a.created_at).getTime();
+      });
+    }
 
     return res.json(processedIncidents);
 
@@ -422,21 +456,21 @@ router.get('/:id', authRequired, async (req, res) => {
       return res.status(403).json({ message: 'Access denied' });
     }
 
-    const [history] = await db.query(`
-      SELECT h.*, u.full_name as updated_by_name, u.role as updated_by_role
-      FROM incident_status_history h
-      JOIN users u ON h.updated_by = u.id
-      WHERE h.incident_id = ?
-      ORDER BY h.created_at ASC
-    `, [id]);
-
-    // Fetch reporter's household members list
-    const [household] = await db.query(`
-      SELECT id, full_name, age, gender, medical_notes
-      FROM household_members
-      WHERE user_id = ?
-      ORDER BY id ASC
-    `, [incident.reporter_id]);
+    const [[history], [household]] = await Promise.all([
+      db.query(`
+        SELECT h.*, u.full_name as updated_by_name, u.role as updated_by_role
+        FROM incident_status_history h
+        JOIN users u ON h.updated_by = u.id
+        WHERE h.incident_id = ?
+        ORDER BY h.created_at ASC
+      `, [id]),
+      db.query(`
+        SELECT id, full_name, age, gender, medical_notes
+        FROM household_members
+        WHERE user_id = ?
+        ORDER BY id ASC
+      `, [incident.reporter_id])
+    ]);
 
     return res.json({ 
       incident, 
@@ -682,25 +716,19 @@ router.put('/:id/agency', authRequired, requireRole(['Admin', 'Responder']), asy
       const notifTitle = `🚨 Inter-Agency Handoff (${targetLead})`;
       const notifBody = `Incident ${incident.code} (${incident.type}) is assigned to ${targetLead}.${agency_notes ? ' Notes: ' + agency_notes : ''}`;
 
-      for (const resp of agencyResponders) {
-        try {
-          await db.execute(
-            'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES (?, ?, ?, ?, ?)',
-            [resp.id, notifTitle, notifBody, 'incident', id]
-          );
-
-          if (resp.push_subscription) {
-            const subscription = JSON.parse(resp.push_subscription);
-            await webpush.sendNotification(subscription, JSON.stringify({
-              title: notifTitle,
-              body: notifBody,
-              icon: '/logo.png',
-              url: '/incidents/' + id
-            })).catch(() => {});
-          }
-        } catch (respErr) {
-          console.warn('Responder notification warning:', respErr.message);
-        }
+      if (agencyResponders.length > 0) {
+        const notifValues = agencyResponders.map(resp => [resp.id, notifTitle, notifBody, 'incident', id]);
+        await db.query(
+          'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
+          [notifValues]
+        );
+        const pushPayload = JSON.stringify({
+          title: notifTitle,
+          body: notifBody,
+          icon: '/icon-192.png',
+          url: '/incidents/' + id
+        });
+        sendWebPushesBatched(agencyResponders, pushPayload).catch(() => {});
       }
     } catch (notifErr) {
       console.warn('Inter-agency notifications skipped:', notifErr.message);
@@ -744,14 +772,15 @@ router.get('/:id/chat', authRequired, async (req, res) => {
       return res.status(403).json({ message: 'Access denied' });
     }
 
-    const [messages] = await db.query(`
-      SELECT c.*, u.full_name, u.role, u.avatar 
+    const [messagesDesc] = await db.query(`
+      SELECT c.*, u.full_name, u.role
       FROM incident_chats c
       JOIN users u ON c.sender_id = u.id
       WHERE c.incident_id = ?
-      ORDER BY c.created_at ASC
+      ORDER BY c.created_at DESC
+      LIMIT 200
     `, [id]);
-    return res.json({ messages });
+    return res.json({ messages: messagesDesc.reverse() });
   } catch (error) {
     console.error('Fetch chat error:', error);
     return res.status(500).json({ message: 'Server error' });

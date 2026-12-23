@@ -5,49 +5,28 @@ const { authRequired, requireRole } = require('../middleware/auth');
 
 router.use(authRequired);
 
-// Get Admin/Responder Dashboard Stats
+const toMysqlUtc = (date) => date.toISOString().slice(0, 19).replace('T', ' ');
+
+// Get Admin/Responder Dashboard Stats (parallelized & aggregated: 16 sequential -> 5 parallel SQL queries)
 router.get('/stats', requireRole(['Admin', 'Responder']), async (req, res) => {
   try {
-    const [totalUsersRows] = await db.query('SELECT COUNT(*) as count FROM users');
-    const totalUsers = totalUsersRows[0].count;
-
-    const [totalReportsRows] = await db.query('SELECT COUNT(*) as count FROM incidents');
-    const totalReports = totalReportsRows[0].count;
-
-    const [activeIncidentsRows] = await db.query("SELECT COUNT(*) as count FROM incidents WHERE status NOT IN ('Pending', 'Resolved', 'False Alarm')");
-    const activeIncidents = activeIncidentsRows[0].count;
-
-    const [respondersOnDutyRows] = await db.query("SELECT COUNT(*) as count FROM users WHERE role = 'Responder' AND is_active = 1 AND is_on_duty = 1");
-    const respondersOnDuty = respondersOnDutyRows[0].count;
-
-    const [pendingReportsRows] = await db.query("SELECT COUNT(*) as count FROM incidents WHERE status = 'Pending'");
-    const pendingReports = pendingReportsRows[0].count;
-
-    // Calculate Resolved Today (in Philippine Standard Time) and Total Lifetime Resolved
-    const [resolvedRows] = await db.query(
-      "SELECT id, updated_at, created_at FROM incidents WHERE status = 'Resolved'"
-    );
-    const totalResolved = resolvedRows.length;
+    // Exact Philippine Standard Time (+08:00) day boundaries converted to UTC timestamps
     const todayPst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-    const resolvedToday = resolvedRows.filter(r => {
-      const dateStr = new Date(r.updated_at || r.created_at).toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-      return dateStr === todayPst;
-    }).length;
-    const resolvedReports = resolvedToday;
+    const startOfTodayUtc = new Date(`${todayPst}T00:00:00+08:00`);
+    const endOfTodayUtc = new Date(startOfTodayUtc.getTime() + 24 * 60 * 60 * 1000);
 
-    // Weekly incident trend chart data (last 7 days)
-    const weeklyTrends = [];
+    // 7-day rolling window start (UTC midnight 6 days ago, matching prior ISO date buckets)
+    const now = new Date();
+    const dayDates = [];
     for (let i = 6; i >= 0; i--) {
-      const d = new Date();
+      const d = new Date(now);
       d.setDate(d.getDate() - i);
-      const dateStr = d.toISOString().split('T')[0];
-      const [rows] = await db.query("SELECT COUNT(*) as count FROM incidents WHERE DATE(created_at) = ?", [dateStr]);
-      weeklyTrends.push({
-        date: dateStr,
-        day: d.toLocaleDateString('en-US', { weekday: 'short' }),
-        count: rows[0] ? rows[0].count : 0
+      dayDates.push({
+        date: d.toISOString().split('T')[0],
+        day: d.toLocaleDateString('en-US', { weekday: 'short' })
       });
     }
+    const trendStartStr = `${dayDates[0].date} 00:00:00`;
 
     // Recent incident reports (limit 5)
     let recentIncidentsQuery = `
@@ -55,12 +34,11 @@ router.get('/stats', requireRole(['Admin', 'Responder']), async (req, res) => {
       FROM incidents i
       JOIN users u ON i.reporter_id = u.id
     `;
-    let recentIncidentsParams = [];
+    const recentIncidentsParams = [];
 
     if (req.user.role === 'Responder') {
-      // Match incidentRoutes.js Responder visibility: primary dispatches, backup co-dispatches, and active agency incidents
       if (req.user.agency_type) {
-        let targetAgencies = [req.user.agency_type];
+        const targetAgencies = [req.user.agency_type];
         if (req.user.agency_type === 'Fire') targetAgencies.push('BFP');
         if (req.user.agency_type === 'BFP') targetAgencies.push('Fire');
         if (req.user.agency_type === 'Medical') targetAgencies.push('RHU');
@@ -83,33 +61,64 @@ router.get('/stats', requireRole(['Admin', 'Responder']), async (req, res) => {
 
     recentIncidentsQuery += ` ORDER BY CASE WHEN i.status IN ('Resolved', 'False Alarm') THEN 2 ELSE 1 END ASC, i.created_at DESC LIMIT 5`;
 
-    const [recentIncidents] = await db.query(recentIncidentsQuery, recentIncidentsParams);
-
-    // Recent call logs (limit 10)
-    let recentCallLogs = [];
-    try {
-      const [logsRows] = await db.query(`
+    const [
+      [userStatsRows],
+      [incidentStatsRows],
+      [trendRows],
+      [recentIncidents],
+      recentCallLogs
+    ] = await Promise.all([
+      db.query(`
+        SELECT
+          COUNT(*) as totalUsers,
+          SUM(CASE WHEN role = 'Responder' AND is_active = 1 AND is_on_duty = 1 THEN 1 ELSE 0 END) as respondersOnDuty
+        FROM users
+      `),
+      db.query(`
+        SELECT
+          COUNT(*) as totalReports,
+          SUM(CASE WHEN status NOT IN ('Pending', 'Resolved', 'False Alarm') THEN 1 ELSE 0 END) as activeIncidents,
+          SUM(CASE WHEN status = 'Pending' THEN 1 ELSE 0 END) as pendingReports,
+          SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) as totalResolved,
+          SUM(CASE WHEN status = 'Resolved' AND COALESCE(updated_at, created_at) >= ? AND COALESCE(updated_at, created_at) < ? THEN 1 ELSE 0 END) as resolvedToday
+        FROM incidents
+      `, [toMysqlUtc(startOfTodayUtc), toMysqlUtc(endOfTodayUtc)]),
+      db.query(`
+        SELECT DATE_FORMAT(created_at, '%Y-%m-%d') as day_key, COUNT(*) as count
+        FROM incidents
+        WHERE created_at >= ?
+        GROUP BY day_key
+      `, [trendStartStr]),
+      db.query(recentIncidentsQuery, recentIncidentsParams),
+      db.query(`
         SELECT c.*, u.full_name as caller_name 
         FROM call_logs c
         JOIN users u ON c.caller_id = u.id
         ORDER BY c.called_at DESC
         LIMIT 10
-      `);
-      recentCallLogs = logsRows;
-    } catch (e) {
-      console.warn("Call logs table might not be ready yet.");
-    }
+      `).then(([rows]) => rows).catch(() => [])
+    ]);
 
+    const userStats = userStatsRows[0] || {};
+    const incStats = incidentStatsRows[0] || {};
+    const trendMap = new Map(trendRows.map(r => [String(r.day_key), Number(r.count || 0)]));
+    const weeklyTrends = dayDates.map(d => ({
+      date: d.date,
+      day: d.day,
+      count: trendMap.get(d.date) || 0
+    }));
+
+    const resolvedToday = Number(incStats.resolvedToday || 0);
     return res.json({
       metrics: {
-        totalUsers,
-        totalReports,
-        activeIncidents,
-        respondersOnDuty,
-        pendingReports,
-        resolvedReports,
+        totalUsers: Number(userStats.totalUsers || 0),
+        totalReports: Number(incStats.totalReports || 0),
+        activeIncidents: Number(incStats.activeIncidents || 0),
+        respondersOnDuty: Number(userStats.respondersOnDuty || 0),
+        pendingReports: Number(incStats.pendingReports || 0),
+        resolvedReports: resolvedToday,
         resolvedToday,
-        totalResolved
+        totalResolved: Number(incStats.totalResolved || 0)
       },
       weeklyTrends,
       recentIncidents,
@@ -121,43 +130,47 @@ router.get('/stats', requireRole(['Admin', 'Responder']), async (req, res) => {
   }
 });
 
-// Get Resident Dashboard Stats
+// Get Resident Dashboard Stats (5 sequential -> 3 parallel SQL queries)
 router.get('/resident', requireRole(['Resident']), async (req, res) => {
   try {
     const reporterId = req.user.id;
 
-    const [totalRows] = await db.query('SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ?', [reporterId]);
-    const totalReported = totalRows[0].count;
+    const [
+      [metricRows],
+      [recentReports],
+      [latestAdvisories]
+    ] = await Promise.all([
+      db.query(`
+        SELECT
+          COUNT(*) as totalReported,
+          SUM(CASE WHEN status NOT IN ('Resolved', 'False Alarm') THEN 1 ELSE 0 END) as activeReported,
+          SUM(CASE WHEN status = 'Resolved' THEN 1 ELSE 0 END) as resolvedReported
+        FROM incidents
+        WHERE reporter_id = ?
+      `, [reporterId]),
+      db.query(`
+        SELECT id, code, type, status, location_address, created_at, updated_at
+        FROM incidents
+        WHERE reporter_id = ?
+        ORDER BY created_at DESC
+        LIMIT 5
+      `, [reporterId]),
+      db.query(`
+        SELECT n.*, u.full_name as author_name
+        FROM news n
+        JOIN users u ON n.author_id = u.id
+        WHERE n.category IN ('Announcements', 'Advisories')
+        ORDER BY n.created_at DESC
+        LIMIT 3
+      `)
+    ]);
 
-    const [activeRows] = await db.query("SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ? AND status NOT IN ('Resolved', 'False Alarm')", [reporterId]);
-    const activeReported = activeRows[0].count;
-
-    const [resolvedRows] = await db.query("SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ? AND status = 'Resolved'", [reporterId]);
-    const resolvedReported = resolvedRows[0].count;
-
-    // Recent reports submitted by this resident (limit 5)
-    const [recentReports] = await db.query(`
-      SELECT * FROM incidents
-      WHERE reporter_id = ?
-      ORDER BY created_at DESC
-      LIMIT 5
-    `, [reporterId]);
-
-    // Latest advisories (limit 3)
-    const [latestAdvisories] = await db.query(`
-      SELECT n.*, u.full_name as author_name
-      FROM news n
-      JOIN users u ON n.author_id = u.id
-      WHERE n.category IN ('Announcements', 'Advisories')
-      ORDER BY n.created_at DESC
-      LIMIT 3
-    `);
-
+    const m = metricRows[0] || {};
     return res.json({
       metrics: {
-        totalReported,
-        activeReported,
-        resolvedReported
+        totalReported: Number(m.totalReported || 0),
+        activeReported: Number(m.activeReported || 0),
+        resolvedReported: Number(m.resolvedReported || 0)
       },
       recentReports,
       latestAdvisories

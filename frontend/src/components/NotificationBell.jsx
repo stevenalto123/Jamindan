@@ -1,38 +1,85 @@
-import React, { useState, useEffect, useRef } from 'react';
+import React, { useState, useEffect, useRef, useCallback } from 'react';
 import axios from 'axios';
 import { Bell } from 'lucide-react';
 import { useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
+import { useSocket } from '../context/SocketContext';
 
 const NotificationBell = () => {
   const { user } = useAuth();
+  const { socket } = useSocket();
   const [notifications, setNotifications] = useState([]);
   const [isOpen, setIsOpen] = useState(false);
   const dropdownRef = useRef(null);
   const prevUnreadCount = useRef(0);
   const audioCtxRef = useRef(null);
+  const ownsAudioCtxRef = useRef(false);
   const navigate = useNavigate();
 
-  const fetchNotifications = async () => {
+  const fetchNotifications = useCallback(async () => {
     try {
       const res = await axios.get('/api/notifications');
-      setNotifications(res.data);
+      setNotifications(Array.isArray(res.data) ? res.data : []);
     } catch (err) {
       console.error('Error fetching notifications', err);
     }
-  };
+  }, []);
 
   useEffect(() => {
     fetchNotifications();
-    // Poll notifications every 3 seconds
-    const interval = setInterval(fetchNotifications, 3000);
-    return () => clearInterval(interval);
-  }, []);
+    // Socket.IO triggers live refresh; keep 30s visibility-aware fallback poll
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchNotifications();
+      }
+    }, 30000);
+    const handleVisibility = () => {
+      if (!document.hidden) fetchNotifications();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (ownsAudioCtxRef.current && audioCtxRef.current && audioCtxRef.current.state !== 'closed') {
+        try { audioCtxRef.current.close(); } catch (e) {}
+      }
+    };
+  }, [fetchNotifications]);
 
-  // Monitor notifications unread counts
+  useEffect(() => {
+    if (!socket) return;
+    let timer = null;
+    const handleRefresh = () => {
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(() => {
+        timer = null;
+        fetchNotifications();
+      }, 400);
+    };
+    socket.on('new-incident', handleRefresh);
+    socket.on('sos-panic-alert', handleRefresh);
+    socket.on('incident-status-updated', handleRefresh);
+    socket.on('responder-dispatched', handleRefresh);
+    socket.on('agency-handoff', handleRefresh);
+    socket.on('new-broadcast', handleRefresh);
+    socket.on('new-news', handleRefresh);
+    return () => {
+      if (timer) clearTimeout(timer);
+      socket.off('new-incident', handleRefresh);
+      socket.off('sos-panic-alert', handleRefresh);
+      socket.off('incident-status-updated', handleRefresh);
+      socket.off('responder-dispatched', handleRefresh);
+      socket.off('agency-handoff', handleRefresh);
+      socket.off('new-broadcast', handleRefresh);
+      socket.off('new-news', handleRefresh);
+    };
+  }, [socket, fetchNotifications]);
+
+  // Monitor notifications unread counts and sync Sidebar badge without duplicate polling
   useEffect(() => {
     const unreadNotifications = notifications.filter(n => !n.is_read);
     const unread = unreadNotifications.length;
+    window.dispatchEvent(new CustomEvent('notifications-unread-sync', { detail: { unreadCount: unread } }));
 
     // Normal non-looping chime for regular notification additions
     if (unread > prevUnreadCount.current) {
@@ -56,9 +103,13 @@ const NotificationBell = () => {
           const AudioContextClass = window.AudioContext || window.webkitAudioContext;
           if (AudioContextClass) {
             if (!audioCtxRef.current || audioCtxRef.current.state === 'closed') {
-              audioCtxRef.current = window.globalAudioCtx && window.globalAudioCtx.state !== 'closed'
-                ? window.globalAudioCtx
-                : new AudioContextClass();
+              if (window.globalAudioCtx && window.globalAudioCtx.state !== 'closed') {
+                audioCtxRef.current = window.globalAudioCtx;
+                ownsAudioCtxRef.current = false;
+              } else {
+                audioCtxRef.current = new AudioContextClass();
+                ownsAudioCtxRef.current = true;
+              }
             }
             const ctx = audioCtxRef.current;
             if (ctx.state === 'suspended') {
@@ -68,6 +119,9 @@ const NotificationBell = () => {
             const gain = ctx.createGain();
             osc.connect(gain);
             gain.connect(ctx.destination);
+            osc.onended = () => {
+              try { osc.disconnect(); gain.disconnect(); } catch (e) {}
+            };
             
             osc.type = 'sine';
             osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5

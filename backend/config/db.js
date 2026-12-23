@@ -57,14 +57,29 @@ const initializeDatabase = async () => {
     
     await connection.end();
 
-    // 2. Initialize Pool
+    // 2. Initialize Pool with keep-alive, connection timeout, and concurrency headroom
     let poolConfig = typeof dbConfig === 'string' 
-      ? dbConfig 
+      ? {
+          uri: dbConfig,
+          waitForConnections: true,
+          connectionLimit: 20,
+          maxIdle: 10,
+          idleTimeout: 60000,
+          queueLimit: 100,
+          enableKeepAlive: true,
+          keepAliveInitialDelay: 10000,
+          connectTimeout: 15000
+        }
       : {
           ...dbConfig,
           waitForConnections: true,
-          connectionLimit: 10,
-          queueLimit: 0
+          connectionLimit: 20,
+          maxIdle: 10,
+          idleTimeout: 60000,
+          queueLimit: 100,
+          enableKeepAlive: true,
+          keepAliveInitialDelay: 10000,
+          connectTimeout: 15000
         };
         
     pool = mysql.createPool(poolConfig);
@@ -676,6 +691,52 @@ const initializeDatabase = async () => {
     if (mciRows.length === 0) {
       await pool.query("INSERT INTO system_settings (setting_key, setting_value) VALUES ('mci_mode', 'false')");
       console.log('Seeded initial MCI Mode setting as false.');
+    }
+
+    // Ensure composite secondary indexes exist across all hot-path tables (single schema check)
+    try {
+      const [existingIndexes] = await pool.query(`
+        SELECT TABLE_NAME, INDEX_NAME
+        FROM INFORMATION_SCHEMA.STATISTICS
+        WHERE TABLE_SCHEMA = DATABASE()
+      `);
+      const indexSet = new Set(existingIndexes.map(r => `${String(r.TABLE_NAME).toLowerCase()}:${String(r.INDEX_NAME).toLowerCase()}`));
+
+      const requiredIndexes = [
+        ['notifications', 'idx_notifications_user_created', '(user_id, created_at)'],
+        ['notifications', 'idx_notifications_reftype_created', '(reference_type, created_at, id)'],
+        ['notifications', 'idx_notifications_user_ref', '(user_id, reference_type, reference_id)'],
+        ['notifications', 'idx_notifications_user_read', '(user_id, is_read)'],
+        ['incidents', 'idx_incidents_status_created', '(status, created_at)'],
+        ['incidents', 'idx_incidents_reporter_status_created', '(reporter_id, status, created_at)'],
+        ['incidents', 'idx_incidents_created', '(created_at)'],
+        ['incidents', 'idx_incidents_agency_status_created', '(lead_agency, status, created_at)'],
+        ['incidents', 'idx_incidents_responder_created', '(responder_id, created_at)'],
+        ['incidents', 'idx_incidents_vehicle', '(vehicle_id)'],
+        ['users', 'idx_users_role_active_duty', '(role, is_active, is_on_duty)'],
+        ['users', 'idx_users_role_verified_created', '(role, is_verified, created_at)'],
+        ['incident_status_history', 'idx_ish_inc_status_created', '(incident_id, status, created_at)'],
+        ['incident_chats', 'idx_chats_inc_created', '(incident_id, created_at)'],
+        ['news', 'idx_news_cat_created', '(category, created_at)'],
+        ['call_logs', 'idx_call_logs_called', '(called_at)'],
+        ['audit_logs', 'idx_audit_logs_created', '(created_at)'],
+        ['safety_checkins', 'idx_safety_status_updated', '(status, updated_at)'],
+        ['password_resets', 'idx_pwresets_token_exp', '(token, expires_at)']
+      ];
+
+      const missing = requiredIndexes.filter(([tbl, idx]) => !indexSet.has(`${tbl}:${idx}`));
+      if (missing.length > 0) {
+        await Promise.allSettled(
+          missing.map(([tbl, idx, cols]) =>
+            pool.query(`CREATE INDEX \`${idx}\` ON \`${tbl}\` ${cols}`).catch(e => {
+              console.warn(`Index ${idx} skipped:`, e.message);
+            })
+          )
+        );
+        console.log(`Ensured ${missing.length} secondary database indexes.`);
+      }
+    } catch (idxErr) {
+      console.warn('Secondary index check warning:', idxErr.message);
     }
 
     // Clear stale test broadcasts on startup so random test data never locks the user interface

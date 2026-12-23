@@ -73,8 +73,23 @@ const ResidentDashboard = () => {
   useEffect(() => {
     fetchStats();
     fetchCheckin();
-    const interval = setInterval(fetchStats, 3000);
-    return () => clearInterval(interval);
+    // Socket.IO pushes news & safety check-in updates; keep 45s visibility-aware fallback poll
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchStats();
+      }
+    }, 45000);
+    const handleVisibility = () => {
+      if (!document.hidden) {
+        fetchStats();
+        fetchCheckin();
+      }
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+    };
   }, []);
 
   useEffect(() => {
@@ -89,13 +104,18 @@ const ResidentDashboard = () => {
     const handleCheckinUpdated = () => {
       fetchCheckin();
     };
+    const handleNewsUpdated = () => {
+      fetchStats();
+    };
 
     socket.on('safety-checkin-mode-changed', handleModeChanged);
     socket.on('safety-checkin-updated', handleCheckinUpdated);
+    socket.on('new-news', handleNewsUpdated);
 
     return () => {
       socket.off('safety-checkin-mode-changed', handleModeChanged);
       socket.off('safety-checkin-updated', handleCheckinUpdated);
+      socket.off('new-news', handleNewsUpdated);
     };
   }, [socket]);
 

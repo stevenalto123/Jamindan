@@ -147,6 +147,8 @@ const AdminDashboard = () => {
   const [testingSiren, setTestingSiren] = useState(false);
   const lastClearedAtRef = useRef(0);
   const selectAllBarangaysRef = useRef(null);
+  const socketRefreshTimerRef = useRef(null);
+  const sirenTestCleanupRef = useRef(null);
   const navigate = useNavigate();
 
   useEffect(() => {
@@ -289,47 +291,68 @@ const AdminDashboard = () => {
 
   useEffect(() => {
     fetchDashboardStats();
-    const interval = setInterval(fetchDashboardStats, 3000);
-    return () => clearInterval(interval);
+    // Socket.IO pushes live updates; keep 30s visibility-aware fallback poll
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchDashboardStats();
+      }
+    }, 30000);
+    const handleVisibility = () => {
+      if (!document.hidden) fetchDashboardStats();
+    };
+    document.addEventListener('visibilitychange', handleVisibility);
+    return () => {
+      clearInterval(interval);
+      document.removeEventListener('visibilitychange', handleVisibility);
+      if (socketRefreshTimerRef.current) clearTimeout(socketRefreshTimerRef.current);
+      if (sirenTestCleanupRef.current) {
+        sirenTestCleanupRef.current();
+        sirenTestCleanupRef.current = null;
+      }
+    };
   }, []);
 
   useEffect(() => {
     if (!socket) return;
 
-    const handleRefreshStats = () => {
-      fetchDashboardStats();
+    const scheduleRefreshStats = () => {
+      if (socketRefreshTimerRef.current) clearTimeout(socketRefreshTimerRef.current);
+      socketRefreshTimerRef.current = setTimeout(() => {
+        socketRefreshTimerRef.current = null;
+        fetchDashboardStats();
+      }, 350);
     };
     const handleCheckinModeChanged = (msg) => {
       if (msg && typeof msg.active === 'boolean') {
         setIsCheckinActive(msg.active);
       }
-      fetchDashboardStats();
+      scheduleRefreshStats();
     };
     const handleNewBroadcast = (msg) => {
       if (msg) {
         lastClearedAtRef.current = 0;
         setActiveBroadcastData({ active: true, broadcast: msg });
       }
-      fetchDashboardStats();
+      scheduleRefreshStats();
     };
     const handleBroadcastCancelled = () => {
       setActiveBroadcastData({ active: false, broadcast: null });
-      fetchDashboardStats();
+      scheduleRefreshStats();
     };
 
-    socket.on('new-incident', handleRefreshStats);
-    socket.on('sos-panic-alert', handleRefreshStats);
-    socket.on('incident-status-updated', handleRefreshStats);
-    socket.on('safety-checkin-updated', handleRefreshStats);
+    socket.on('new-incident', scheduleRefreshStats);
+    socket.on('sos-panic-alert', scheduleRefreshStats);
+    socket.on('incident-status-updated', scheduleRefreshStats);
+    socket.on('safety-checkin-updated', scheduleRefreshStats);
     socket.on('safety-checkin-mode-changed', handleCheckinModeChanged);
     socket.on('new-broadcast', handleNewBroadcast);
     socket.on('broadcast-cancelled', handleBroadcastCancelled);
 
     return () => {
-      socket.off('new-incident', handleRefreshStats);
-      socket.off('sos-panic-alert', handleRefreshStats);
-      socket.off('incident-status-updated', handleRefreshStats);
-      socket.off('safety-checkin-updated', handleRefreshStats);
+      socket.off('new-incident', scheduleRefreshStats);
+      socket.off('sos-panic-alert', scheduleRefreshStats);
+      socket.off('incident-status-updated', scheduleRefreshStats);
+      socket.off('safety-checkin-updated', scheduleRefreshStats);
       socket.off('safety-checkin-mode-changed', handleCheckinModeChanged);
       socket.off('new-broadcast', handleNewBroadcast);
       socket.off('broadcast-cancelled', handleBroadcastCancelled);
@@ -431,15 +454,24 @@ const AdminDashboard = () => {
         osc2.start();
       }
 
-      setTimeout(() => {
+      const cleanup = () => {
         try {
           if (pulseInterval) clearInterval(pulseInterval);
           if (osc1) { osc1.stop(); osc1.disconnect(); }
           if (osc2) { osc2.stop(); osc2.disconnect(); }
+          gain.disconnect();
           ctx.close();
         } catch (e) {}
+      };
+      const stopTimer = setTimeout(() => {
+        cleanup();
+        sirenTestCleanupRef.current = null;
         setTestingSiren(false);
       }, 4000);
+      sirenTestCleanupRef.current = () => {
+        clearTimeout(stopTimer);
+        cleanup();
+      };
     } catch (e) {
       console.warn('Siren preview error:', e);
       setTestingSiren(false);

@@ -155,7 +155,7 @@ const TrackStatus = () => {
 
   const fetchIncidentDetail = async () => {
     try {
-      const res = await axios.get(`/api/incidents/${id}?_t=${Date.now()}`);
+      const res = await axios.get(`/api/incidents/${id}`);
       const inc = res.data.incident;
       setIncident(inc);
       setHistory(res.data.history);
@@ -233,11 +233,14 @@ const TrackStatus = () => {
       };
       
       getLoc();
-      const interval = setInterval(getLoc, 10000); // update every 10s
+      const interval = setInterval(() => {
+        if (typeof document === 'undefined' || !document.hidden) getLoc();
+      }, 15000); // Visibility-aware 15s live tracking during active incident view
       return () => clearInterval(interval);
     } else if (user && id && incident?.responder_id && !['Resolved', 'False Alarm'].includes(incident?.status)) {
       // For Admin and Resident tabs: poll the assigned Responder's real location when dispatched
       const pollResponderLoc = () => {
+        if (typeof document !== 'undefined' && document.hidden) return;
         axios.get(`/api/incidents/${id}/responder-location`)
           .then(res => {
             if (res.data?.lat && res.data?.lng) {
@@ -248,7 +251,7 @@ const TrackStatus = () => {
           .catch(() => {});
       };
       pollResponderLoc();
-      const interval = setInterval(pollResponderLoc, 10000);
+      const interval = setInterval(pollResponderLoc, 15000);
       return () => clearInterval(interval);
     }
   }, [user, id, incident?.responder_id, incident?.status]);

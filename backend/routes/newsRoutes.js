@@ -25,7 +25,9 @@ router.get('/', authRequired, async (req, res) => {
       params.push(category);
     }
 
-    query += ' ORDER BY n.created_at DESC';
+    const parsedLimit = Math.min(300, Math.max(1, parseInt(req.query.limit, 10) || 100));
+    query += ' ORDER BY n.created_at DESC LIMIT ?';
+    params.push(parsedLimit);
 
     const [list] = await db.query(query, params);
     return res.json(list);
@@ -82,19 +84,20 @@ router.post('/', authRequired, requireRole(['Admin']), upload.single('image'), a
 
     const newsId = result.insertId;
 
-    // Notify all active residents for Advisories
+    // Notify all active residents for Advisories using chunked bulk INSERT (eliminates N+1 loop)
     if (category === 'Advisories') {
       const [residents] = await db.query("SELECT id FROM users WHERE role = 'Resident' AND is_active = 1");
-      
-      for (const resident of residents) {
-        await db.execute(`
-          INSERT INTO notifications (user_id, title, message, reference_type, reference_id)
-          VALUES (?, 'CRITICAL ADVISORY', ?, 'news', ?)
-        `, [
-          resident.id,
-          title.length > 50 ? title.substring(0, 47) + '...' : title,
-          newsId
-        ]);
+      if (residents.length > 0) {
+        const shortTitle = title.length > 50 ? title.substring(0, 47) + '...' : title;
+        const CHUNK_SIZE = 500;
+        for (let i = 0; i < residents.length; i += CHUNK_SIZE) {
+          const chunk = residents.slice(i, i + CHUNK_SIZE);
+          const values = chunk.map(r => [r.id, 'CRITICAL ADVISORY', shortTitle, 'news', newsId]);
+          await db.query(
+            'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
+            [values]
+          );
+        }
       }
     }
 

@@ -17,6 +17,7 @@ const NotificationHandler = () => {
   const webAudioCtxRef = useRef(null);
   const sirenIntervalRef = useRef(null);
   const activeNodesRef = useRef(null);
+  const isRingingRef = useRef(false);
 
   const stopWebAudioSiren = useCallback(() => {
     if (sirenIntervalRef.current) {
@@ -35,6 +36,8 @@ const NotificationHandler = () => {
   }, []);
 
   const stopAllAlarms = useCallback(() => {
+    const wasRinging = isRingingRef.current;
+    isRingingRef.current = false;
     window.isAlarmStopped = true;
     stopWebAudioSiren();
 
@@ -52,7 +55,7 @@ const NotificationHandler = () => {
     setActiveAlert(null);
     setAudioBlocked(false);
 
-    if (typeof navigator !== 'undefined' && navigator.vibrate) {
+    if (wasRinging && typeof navigator !== 'undefined' && navigator.vibrate) {
       try { navigator.vibrate(0); } catch (e) {}
     }
   }, [stopWebAudioSiren]);
@@ -123,6 +126,7 @@ const NotificationHandler = () => {
 
   const playSiren = useCallback((alertData = null) => {
     window.isAlarmStopped = false;
+    isRingingRef.current = true;
     setIsRinging(true);
     if (alertData) {
       setActiveAlert(alertData);
@@ -368,20 +372,26 @@ const NotificationHandler = () => {
     };
   }, [user, socket, playSiren, playChime, showNotification]);
 
-  // Stop alarms if user logs out
+  // Stop alarms if user logs out or component unmounts
   useEffect(() => {
     if (!user) {
       stopAllAlarms();
     }
   }, [user, stopAllAlarms]);
 
+  useEffect(() => {
+    return () => {
+      stopWebAudioSiren();
+    };
+  }, [stopWebAudioSiren]);
+
   const isSos = activeAlert?.type === 'SOS Panic';
 
   return (
     <>
-      {/* Built-in audio elements to ensure reliable playback across all routes and views */}
-      <audio ref={sirenAudioRef} id="siren-audio" src="/siren.wav" preload="auto" loop style={{ display: 'none' }} />
-      <audio ref={chimeAudioRef} id="chime-audio" src="/chime.wav" preload="auto" style={{ display: 'none' }} />
+      {/* Built-in audio elements (preload="none" avoids wasting 1MB on initial page load; loaded on-demand if played) */}
+      <audio ref={sirenAudioRef} id="siren-audio" src="/siren.wav" preload="none" loop style={{ display: 'none' }} />
+      <audio ref={chimeAudioRef} id="chime-audio" src="/chime.wav" preload="none" style={{ display: 'none' }} />
 
       {/* High-Visibility Emergency Dispatch Modal for Command Center & Responders */}
       {activeAlert && (

@@ -1,4 +1,4 @@
-import React, { createContext, useContext, useState, useEffect, useCallback } from 'react';
+import React, { createContext, useContext, useState, useEffect, useCallback, useMemo } from 'react';
 import axios from 'axios';
 import { useAuth } from './AuthContext';
 
@@ -16,7 +16,10 @@ export const SystemProvider = ({ children }) => {
     if (!user) return;
     try {
       const res = await axios.get('/api/settings');
-      setSettings(res.data);
+      setSettings(prev => {
+        const next = res.data || { mci_mode: false };
+        return JSON.stringify(prev) === JSON.stringify(next) ? prev : next;
+      });
     } catch (error) {
       console.error('Failed to fetch system settings:', error);
     }
@@ -28,11 +31,15 @@ export const SystemProvider = ({ children }) => {
       return;
     }
     fetchSettings();
-    const interval = setInterval(fetchSettings, 30000); // Poll every 30 seconds while authenticated
+    const interval = setInterval(() => {
+      if (typeof document === 'undefined' || !document.hidden) {
+        fetchSettings();
+      }
+    }, 120000); // Visibility-aware 2-minute fallback poll
     return () => clearInterval(interval);
   }, [user, fetchSettings]);
 
-  const updateSetting = async (key, value) => {
+  const updateSetting = useCallback(async (key, value) => {
     try {
       await axios.post('/api/settings', { setting_key: key, setting_value: value });
       setSettings(prev => ({ ...prev, [key]: value }));
@@ -40,10 +47,16 @@ export const SystemProvider = ({ children }) => {
       console.error('Failed to update setting:', error);
       throw error;
     }
-  };
+  }, []);
+
+  const contextValue = useMemo(() => ({
+    settings,
+    updateSetting,
+    refreshSettings: fetchSettings
+  }), [settings, updateSetting, fetchSettings]);
 
   return (
-    <SystemContext.Provider value={{ settings, updateSetting, refreshSettings: fetchSettings }}>
+    <SystemContext.Provider value={contextValue}>
       {children}
     </SystemContext.Provider>
   );

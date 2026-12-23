@@ -15,7 +15,7 @@ const storage = new CloudinaryStorage({
   params: {
     folder: 'jamindan_uploads',
     allowed_formats: ['jpg', 'jpeg', 'png', 'gif', 'webp', 'heic', 'heif'],
-    transformation: [{ width: 800, crop: 'limit' }] // Resize huge images automatically to save space
+    transformation: [{ width: 800, crop: 'limit', quality: 'auto', fetch_format: 'auto' }]
   }
 });
 

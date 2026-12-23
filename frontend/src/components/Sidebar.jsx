@@ -31,17 +31,14 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
 
   useEffect(() => {
     if (!user) return;
-    const fetchNotifs = async () => {
-      try {
-        const res = await axios.get('/api/notifications');
-        setUnreadCount(res.data.filter(n => !n.is_read).length);
-      } catch (err) {
-        console.error('Failed to fetch sidebar notifications', err);
+    // Sync unread badge from NotificationBell events instead of duplicate 5s polling
+    const handleSync = (e) => {
+      if (e?.detail && typeof e.detail.unreadCount === 'number') {
+        setUnreadCount(e.detail.unreadCount);
       }
     };
-    fetchNotifs();
-    const interval = setInterval(fetchNotifs, 5000);
-    return () => clearInterval(interval);
+    window.addEventListener('notifications-unread-sync', handleSync);
+    return () => window.removeEventListener('notifications-unread-sync', handleSync);
   }, [user]);
 
   if (!user) return null;
