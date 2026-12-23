@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { 
   CameraOff, 
   AlertTriangle, 
@@ -9,19 +9,43 @@ import {
   UploadCloud, 
   Trash2, 
   CheckCircle, 
-  Video 
+  Video,
+  Volume2,
+  VolumeX
 } from 'lucide-react';
 
+const MAX_VIDEO_UPLOAD_BYTES = 60 * 1024 * 1024; // 60 MB
+
+const getIceServers = () => {
+  const servers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ];
+  const turnUrl = import.meta.env.VITE_TURN_URL;
+  if (turnUrl) {
+    const turnConfig = { urls: turnUrl.split(',').map(u => u.trim()).filter(Boolean) };
+    if (import.meta.env.VITE_TURN_USERNAME) turnConfig.username = import.meta.env.VITE_TURN_USERNAME;
+    if (import.meta.env.VITE_TURN_CREDENTIAL) turnConfig.credential = import.meta.env.VITE_TURN_CREDENTIAL;
+    servers.push(turnConfig);
+  }
+  return servers;
+};
+
 const LiveStreamViewer = ({ incidentId }) => {
+  const { socket, joinIncidentRoom, leaveIncidentRoom } = useSocket();
   const videoRef = useRef(null);
-  const socketRef = useRef(null);
   const peerConnectionRef = useRef(null);
+  const pendingCandidatesRef = useRef({}); // senderId -> RTCIceCandidateInit[]
   const broadcasterIdRef = useRef(null);
+  const roomJoinedRef = useRef(false);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
   const remoteStreamRef = useRef(null);
+  const recordedUrlRef = useRef(null);
+  const isUnmountedRef = useRef(false);
 
   const [streamActive, setStreamActive] = useState(false);
+  const [isMuted, setIsMuted] = useState(true);
   const [error, setError] = useState('');
 
   // Semi-Automatic Recording States (Option 1)
@@ -32,6 +56,26 @@ const LiveStreamViewer = ({ incidentId }) => {
   const [savingToIncident, setSavingToIncident] = useState(false);
   const [saveSuccess, setSaveSuccess] = useState(false);
   const [saveError, setSaveError] = useState('');
+
+  // Revoke any active recordedUrl ObjectURL when replaced or on unmount
+  useEffect(() => {
+    const prevUrl = recordedUrlRef.current;
+    if (prevUrl && prevUrl !== recordedUrl) {
+      URL.revokeObjectURL(prevUrl);
+    }
+    recordedUrlRef.current = recordedUrl;
+  }, [recordedUrl]);
+
+  useEffect(() => {
+    isUnmountedRef.current = false;
+    return () => {
+      isUnmountedRef.current = true;
+      if (recordedUrlRef.current) {
+        URL.revokeObjectURL(recordedUrlRef.current);
+        recordedUrlRef.current = null;
+      }
+    };
+  }, []);
 
   // Timer for active recording
   useEffect(() => {
@@ -75,6 +119,7 @@ const LiveStreamViewer = ({ incidentId }) => {
       const mimeType = getBestMimeType();
       const options = mimeType ? { mimeType } : undefined;
       const recorder = new MediaRecorder(stream, options);
+      const actualMime = recorder.mimeType || mimeType || 'video/webm';
       recordedChunksRef.current = [];
 
       recorder.ondataavailable = (e) => {
@@ -84,9 +129,9 @@ const LiveStreamViewer = ({ incidentId }) => {
       };
 
       recorder.onstop = () => {
+        if (isUnmountedRef.current) return;
         if (recordedChunksRef.current.length > 0) {
-          const type = mimeType || 'video/webm';
-          const blob = new Blob(recordedChunksRef.current, { type });
+          const blob = new Blob(recordedChunksRef.current, { type: actualMime });
           setRecordedBlob(blob);
           const url = URL.createObjectURL(blob);
           setRecordedUrl(url);
@@ -116,13 +161,28 @@ const LiveStreamViewer = ({ incidentId }) => {
     setIsRecording(false);
   };
 
+  const handleToggleMute = () => {
+    const nextMuted = !isMuted;
+    setIsMuted(nextMuted);
+    if (videoRef.current) {
+      videoRef.current.muted = nextMuted;
+      videoRef.current.play().catch(() => {});
+    }
+  };
+
   const handleSaveToIncident = async () => {
     if (!recordedBlob || !incidentId) return;
+
+    if (recordedBlob.size > MAX_VIDEO_UPLOAD_BYTES) {
+      const mb = (recordedBlob.size / (1024 * 1024)).toFixed(1);
+      setSaveError(`Recording is ${mb} MB, which exceeds the 60 MB upload limit. Please download a local copy instead.`);
+      return;
+    }
 
     setSavingToIncident(true);
     setSaveError('');
     try {
-      const ext = recordedBlob.type?.includes('mp4') ? 'mp4' : 'webm';
+      const ext = recordedBlob.type?.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
       const file = new File([recordedBlob], `incident_${incidentId}_stream_${Date.now()}.${ext}`, {
         type: recordedBlob.type || 'video/webm'
       });
@@ -145,7 +205,7 @@ const LiveStreamViewer = ({ incidentId }) => {
 
   const handleDownloadCopy = () => {
     if (!recordedUrl) return;
-    const ext = recordedBlob?.type?.includes('mp4') ? 'mp4' : 'webm';
+    const ext = recordedBlob?.type?.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
     const a = document.createElement('a');
     a.href = recordedUrl;
     a.download = `Jamindan_Incident_${incidentId}_Recording_${Date.now()}.${ext}`;
@@ -157,6 +217,7 @@ const LiveStreamViewer = ({ incidentId }) => {
   const handleDiscard = () => {
     if (recordedUrl) {
       URL.revokeObjectURL(recordedUrl);
+      recordedUrlRef.current = null;
     }
     setRecordedBlob(null);
     setRecordedUrl(null);
@@ -165,98 +226,198 @@ const LiveStreamViewer = ({ incidentId }) => {
   };
 
   useEffect(() => {
-    if (!incidentId) return;
+    if (!incidentId || !socket) return;
 
     if (typeof window === 'undefined' || !('RTCPeerConnection' in window)) {
       setError('Live video playback is not supported on this browser.');
       return;
     }
 
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
+    const configuration = { iceServers: getIceServers() };
 
-    socket.on('connect', () => {
-      console.log('Viewer connected to signaling server:', socket.id);
-      socket.emit('join-incident-room', incidentId);
-    });
-
-    const configuration = {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
-    };
-
-    const peerConnection = new RTCPeerConnection(configuration);
-    peerConnectionRef.current = peerConnection;
-
-    peerConnection.onicecandidate = (event) => {
-      if (event.candidate && broadcasterIdRef.current) {
-        socket.emit('ice-candidate', {
-          incidentId,
-          targetId: broadcasterIdRef.current,
-          candidate: event.candidate
-        });
+    const closePeerConnection = (clearCandidates = true) => {
+      if (peerConnectionRef.current) {
+        try { peerConnectionRef.current.close(); } catch (e) {}
+        peerConnectionRef.current = null;
+      }
+      remoteStreamRef.current = null;
+      if (clearCandidates) {
+        pendingCandidatesRef.current = {};
       }
     };
 
-    peerConnection.ontrack = (event) => {
-      if (videoRef.current && event.streams && event.streams[0]) {
-        videoRef.current.srcObject = event.streams[0];
-        remoteStreamRef.current = event.streams[0];
-        setStreamActive(true);
-
-        // Auto-start recording incoming feed (Semi-Automatic Mode)
-        startAutoRecording(event.streams[0]);
+    const createFreshPeerConnection = (senderId) => {
+      // Preserve candidates already buffered for this broadcaster while clearing any stale ones
+      const preservedForSender = senderId && pendingCandidatesRef.current[senderId]
+        ? [...pendingCandidatesRef.current[senderId]]
+        : [];
+      closePeerConnection(true);
+      if (senderId && preservedForSender.length > 0) {
+        pendingCandidatesRef.current[senderId] = preservedForSender;
       }
+      const pc = new RTCPeerConnection(configuration);
+      peerConnectionRef.current = pc;
+
+      pc.onicecandidate = (event) => {
+        if (event.candidate && broadcasterIdRef.current) {
+          socket.emit('ice-candidate', {
+            incidentId,
+            targetId: broadcasterIdRef.current,
+            candidate: event.candidate
+          });
+        }
+      };
+
+      pc.ontrack = (event) => {
+        if (videoRef.current && event.streams && event.streams[0]) {
+          const stream = event.streams[0];
+          const isNewStream = remoteStreamRef.current !== stream;
+          if (isNewStream) {
+            videoRef.current.srcObject = stream;
+            // Start muted so Chrome & iOS Safari autoplay never stalls; user can unmute via toggle
+            videoRef.current.muted = true;
+            setIsMuted(true);
+            videoRef.current.play().catch(err => console.warn('Video autoplay notice:', err));
+            remoteStreamRef.current = stream;
+            setStreamActive(true);
+
+            // Auto-start recording incoming feed (Semi-Automatic Mode)
+            startAutoRecording(stream);
+          }
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'disconnected' || pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          if (peerConnectionRef.current === pc) {
+            setStreamActive(false);
+          }
+        }
+      };
+
+      return pc;
     };
 
-    socket.on('broadcaster-ready', () => {
-      socket.emit('join-incident-room', incidentId);
-    });
+    const handleRoomJoined = (data) => {
+      if (data && data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+      roomJoinedRef.current = true;
+      setError('');
+    };
 
-    socket.on('webrtc-offer', async (data) => {
+    const handleRoomError = (data) => {
+      if (data && data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+      roomJoinedRef.current = false;
+      setError(data?.message || 'Unable to join live incident stream.');
+    };
+
+    const handleBroadcasterReady = (data) => {
+      if (data && data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+      // Recreate PC cleanly and re-announce viewer presence to trigger a fresh WebRTC offer
+      closePeerConnection(true);
+      socket.emit('join-incident-room', String(incidentId), (ack) => {
+        if (ack && ack.ok) {
+          roomJoinedRef.current = true;
+          setError('');
+        } else if (ack && ack.error) {
+          setError(ack.error);
+        }
+      });
+    };
+
+    const handleWebRtcOffer = async (data) => {
       if (data.targetId && data.targetId !== socket.id) return;
-      
+      if (data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+
       if (data.offer) {
         try {
+          const senderId = data.senderId || 'default';
           broadcasterIdRef.current = data.senderId;
-          await peerConnection.setRemoteDescription(new RTCSessionDescription(data.offer));
-          const answer = await peerConnection.createAnswer();
-          await peerConnection.setLocalDescription(answer);
-          
+          const pc = createFreshPeerConnection(senderId);
+          await pc.setRemoteDescription(new RTCSessionDescription(data.offer));
+
+          // Flush any ICE candidates that arrived before or during setRemoteDescription
+          const queued = pendingCandidatesRef.current[senderId] || [];
+          pendingCandidatesRef.current[senderId] = [];
+          for (const candidate of queued) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch (iceErr) {
+              console.warn('Error flushing buffered ICE candidate:', iceErr);
+            }
+          }
+
+          const answer = await pc.createAnswer();
+          await pc.setLocalDescription(answer);
+
           socket.emit('webrtc-answer', {
             incidentId,
             targetId: data.senderId,
             answer
           });
         } catch (err) {
-          console.error("Error handling offer:", err);
+          console.error('Error handling offer:', err);
         }
       }
-    });
+    };
 
-    socket.on('ice-candidate', async (data) => {
+    const handleIceCandidate = async (data) => {
       if (data.targetId && data.targetId !== socket.id) return;
+      if (data.incidentId && String(data.incidentId) !== String(incidentId)) return;
 
       if (data.candidate) {
-        try {
-          await peerConnection.addIceCandidate(new RTCIceCandidate(data.candidate));
-        } catch (err) {
-          console.error("Error adding ice candidate:", err);
+        const senderId = data.senderId || 'default';
+        const pc = peerConnectionRef.current;
+        if (pc && pc.remoteDescription && broadcasterIdRef.current === data.senderId) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch (err) {
+            console.error('Error adding ice candidate:', err);
+          }
+        } else {
+          if (!pendingCandidatesRef.current[senderId]) {
+            pendingCandidatesRef.current[senderId] = [];
+          }
+          pendingCandidatesRef.current[senderId].push(data.candidate);
         }
+      }
+    };
+
+    const handleSocketDisconnect = () => {
+      roomJoinedRef.current = false;
+    };
+
+    socket.on('disconnect', handleSocketDisconnect);
+    socket.on('room-joined', handleRoomJoined);
+    socket.on('room-error', handleRoomError);
+    socket.on('broadcaster-ready', handleBroadcasterReady);
+    socket.on('webrtc-offer', handleWebRtcOffer);
+    socket.on('ice-candidate', handleIceCandidate);
+
+    joinIncidentRoom(incidentId, (ack) => {
+      if (ack && ack.ok) {
+        roomJoinedRef.current = true;
+        setError('');
+      } else if (ack && ack.error) {
+        roomJoinedRef.current = false;
+        setError(ack.error);
       }
     });
 
     return () => {
-      // Stop recording if active on unmount
+      roomJoinedRef.current = false;
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         try { mediaRecorderRef.current.stop(); } catch (e) {}
       }
-      if (socketRef.current) socketRef.current.disconnect();
-      if (peerConnectionRef.current) peerConnectionRef.current.close();
+      socket.off('disconnect', handleSocketDisconnect);
+      socket.off('room-joined', handleRoomJoined);
+      socket.off('room-error', handleRoomError);
+      socket.off('broadcaster-ready', handleBroadcasterReady);
+      socket.off('webrtc-offer', handleWebRtcOffer);
+      socket.off('ice-candidate', handleIceCandidate);
+      leaveIncidentRoom(incidentId);
+      closePeerConnection(true);
     };
-  }, [incidentId]);
+  }, [incidentId, socket, joinIncidentRoom, leaveIncidentRoom]);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: '10px', width: '100%' }}>
@@ -283,7 +444,8 @@ const LiveStreamViewer = ({ incidentId }) => {
             <video 
               ref={videoRef} 
               autoPlay 
-              playsInline 
+              playsInline
+              muted={isMuted}
               style={{ width: '100%', height: '100%', objectFit: 'cover', display: streamActive ? 'block' : 'none' }}
             />
             
@@ -313,6 +475,36 @@ const LiveStreamViewer = ({ incidentId }) => {
                 <div style={{ width: '8px', height: '8px', backgroundColor: '#fff', borderRadius: '50%', animation: 'pulse 2s infinite' }}></div>
                 LIVE
               </div>
+            )}
+
+            {/* Explicit Unmute / Mute Toggle for iOS Safari & Chrome Autoplay Compatibility */}
+            {streamActive && (
+              <button
+                type="button"
+                onClick={handleToggleMute}
+                style={{
+                  position: 'absolute',
+                  bottom: '12px',
+                  right: '12px',
+                  backgroundColor: isMuted ? 'rgba(245, 158, 11, 0.92)' : 'rgba(15, 23, 42, 0.78)',
+                  color: isMuted ? '#000' : '#fff',
+                  border: '1px solid rgba(255, 255, 255, 0.35)',
+                  padding: '6px 12px',
+                  borderRadius: '20px',
+                  fontSize: '12px',
+                  fontWeight: '800',
+                  display: 'flex',
+                  alignItems: 'center',
+                  gap: '6px',
+                  cursor: 'pointer',
+                  backdropFilter: 'blur(4px)',
+                  zIndex: 10
+                }}
+                title={isMuted ? 'Unmute live audio' : 'Mute live audio'}
+              >
+                {isMuted ? <VolumeX size={14} /> : <Volume2 size={14} />}
+                {isMuted ? 'Tap to Unmute' : 'Audio On'}
+              </button>
             )}
 
             {/* Recording Indicator & Manual Stop Button */}

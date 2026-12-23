@@ -15,6 +15,7 @@ import {
   Search,
   Filter
 } from 'lucide-react';
+import { buildCsvContent } from '../utils/csv';
 
 const SystemLogs = () => {
   const [logs, setLogs] = useState([]);
@@ -53,7 +54,16 @@ const SystemLogs = () => {
       if (actionFilter) {
         const lowerAction = log.action?.toLowerCase() || '';
         switch (actionFilter) {
-          case 'auth': return lowerAction.includes('login') || lowerAction.includes('logout');
+          case 'auth':
+            return (
+              lowerAction.includes('login') ||
+              lowerAction.includes('logged in') ||
+              lowerAction.includes('logout') ||
+              lowerAction.includes('logged out') ||
+              lowerAction.includes('authentication') ||
+              lowerAction.includes('registered') ||
+              lowerAction.includes('password')
+            );
           case 'security': return lowerAction.includes('security') || lowerAction.includes('fail') || lowerAction.includes('deactivate');
           case 'crud': return lowerAction.includes('create') || lowerAction.includes('update') || lowerAction.includes('delete') || lowerAction.includes('edit');
           case 'approval': return lowerAction.includes('approve') || lowerAction.includes('reject') || lowerAction.includes('verify');
@@ -87,19 +97,16 @@ const SystemLogs = () => {
     // Create CSV Headers
     const headers = ['ID', 'Action', 'Username', 'IP Address', 'Timestamp'];
     
-    // Create CSV Rows
-    const csvRows = filteredLogs.map(log => {
-      const escapedAction = `"${(log.action || '').replace(/"/g, '""')}"`;
-      return [
-        log.id, 
-        escapedAction, 
-        log.username, 
-        log.ip, 
-        new Date(log.created_at).toLocaleString()
-      ].join(',');
-    });
+    // Create CSV Rows with formula-injection neutralization
+    const rows = filteredLogs.map(log => [
+      log.id,
+      log.action || '',
+      log.username || '',
+      log.ip || '',
+      new Date(log.created_at).toLocaleString()
+    ]);
 
-    const csvContent = [headers.join(','), ...csvRows].join('\n');
+    const csvContent = buildCsvContent(headers, rows);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     
@@ -109,6 +116,7 @@ const SystemLogs = () => {
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
   };
 
   // Helper to determine the style and icon based on the action
@@ -121,11 +129,11 @@ const SystemLogs = () => {
     if (lowerAction.includes('approve') || lowerAction.includes('verify') || lowerAction.includes('create') || lowerAction.includes('add') || lowerAction.includes('activate')) {
       return { color: '#16a34a', background: '#dcfce7', border: '#bbf7d0', icon: <CheckCircle size={18} color="#16a34a" /> };
     }
-    if (lowerAction.includes('login') || lowerAction.includes('logged in')) {
+    if (lowerAction.includes('login') || lowerAction.includes('logged in') || lowerAction.includes('authentication')) {
       return { color: '#2563eb', background: '#dbeafe', border: '#bfdbfe', icon: <LogIn size={18} color="#2563eb" /> };
     }
     if (lowerAction.includes('logout') || lowerAction.includes('logged out')) {
-      return { color: '#475569', background: '#f1f5f9', border: '#e2e8f0', icon: <LogOut size={18} color="#475569" /> };
+      return { color: 'var(--text-light)', background: 'var(--card-alt)', border: 'var(--border-color)', icon: <LogOut size={18} color="var(--text-light)" /> };
     }
     if (lowerAction.includes('edit') || lowerAction.includes('update')) {
       return { color: '#d97706', background: '#fef3c7', border: '#fde68a', icon: <Edit size={18} color="#d97706" /> };
@@ -191,7 +199,7 @@ const SystemLogs = () => {
               <input
                 type="text"
                 className="form-input"
-                style={{ paddingLeft: '40px', height: '44px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+                style={{ paddingLeft: '40px', height: '44px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                 placeholder="Search by action, username, or IP address..."
                 value={searchQuery}
                 onChange={(e) => setSearchQuery(e.target.value)}
@@ -203,7 +211,7 @@ const SystemLogs = () => {
             <div className="input-icon-wrapper" style={{ minWidth: '200px' }}>
               <select
                 className="form-select"
-                style={{ height: '44px', fontSize: '14px', paddingLeft: '40px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+                style={{ height: '44px', fontSize: '14px', paddingLeft: '40px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                 value={actionFilter}
                 onChange={(e) => setActionFilter(e.target.value)}
               >
@@ -240,7 +248,7 @@ const SystemLogs = () => {
                 bottom: '16px',
                 left: '23px',
                 width: '2px',
-                background: '#e2e8f0',
+                background: 'var(--border-color)',
                 zIndex: 1
               }}></div>
 
@@ -273,7 +281,7 @@ const SystemLogs = () => {
                       {/* Content Card */}
                       <div style={{ 
                         flex: 1, 
-                        background: '#ffffff', 
+                        background: 'var(--card-bg)', 
                         border: '1px solid var(--border-color)', 
                         borderRadius: '12px', 
                         padding: '16px 20px',
@@ -295,7 +303,7 @@ const SystemLogs = () => {
                             {log.action}
                           </div>
                           <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                            <span style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-main)', background: '#f1f5f9', padding: '4px 10px', borderRadius: '8px' }}>
+                            <span style={{ fontSize: '12px', fontWeight: '700', color: 'var(--text-main)', background: 'var(--card-alt)', padding: '4px 10px', borderRadius: '8px' }}>
                               {date}
                             </span>
                             <span style={{ fontSize: '12px', fontWeight: '600', color: 'var(--text-muted)' }}>
@@ -304,7 +312,7 @@ const SystemLogs = () => {
                           </div>
                         </div>
 
-                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', borderTop: '1px solid #f1f5f9', paddingTop: '12px' }}>
+                        <div style={{ display: 'flex', flexWrap: 'wrap', gap: '16px', borderTop: '1px solid var(--border-color)', paddingTop: '12px' }}>
                           <div style={{ display: 'flex', alignItems: 'center', gap: '6px', fontSize: '13px' }}>
                             <User size={14} color="var(--text-muted)" />
                             <span style={{ color: 'var(--text-light)' }}>Actor:</span>
@@ -343,7 +351,7 @@ const SystemLogs = () => {
           }}>
             <button 
               className="btn btn-secondary"
-              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
               disabled={currentPage === 1}
               onClick={() => setCurrentPage(prev => prev - 1)}
             >
@@ -368,7 +376,7 @@ const SystemLogs = () => {
                       alignItems: 'center', 
                       justifyContent: 'center',
                       borderRadius: '12px',
-                      backgroundColor: currentPage === pg ? 'var(--primary-color)' : '#ffffff',
+                      backgroundColor: currentPage === pg ? 'var(--primary-color)' : 'var(--card-bg)',
                       color: currentPage === pg ? '#ffffff' : 'var(--text-main)',
                       fontWeight: '700',
                       border: currentPage === pg ? 'none' : '1px solid var(--border-color)'
@@ -382,7 +390,7 @@ const SystemLogs = () => {
 
             <button 
               className="btn btn-secondary"
-              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
               disabled={currentPage === totalPages}
               onClick={() => setCurrentPage(prev => prev + 1)}
             >

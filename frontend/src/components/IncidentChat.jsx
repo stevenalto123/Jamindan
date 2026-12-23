@@ -1,52 +1,62 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { Send, MessageSquare } from 'lucide-react';
 
 const IncidentChat = ({ incidentId, incidentStatus }) => {
   const { user } = useAuth();
+  const { socket, joinIncidentRoom, leaveIncidentRoom } = useSocket();
   const [messages, setMessages] = useState([]);
   const [newMessage, setNewMessage] = useState('');
   const [sending, setSending] = useState(false);
   const messagesEndRef = useRef(null);
-  const socketRef = useRef(null);
+
+  const isChatClosed = incidentStatus === 'Resolved' || incidentStatus === 'False Alarm';
+
+  const fetchChatHistory = async () => {
+    if (!incidentId) return;
+    try {
+      const res = await axios.get(`/api/incidents/${incidentId}/chat`);
+      setMessages(res.data.messages || []);
+    } catch (err) {
+      console.error('Failed to fetch chat history:', err);
+    }
+  };
 
   useEffect(() => {
-    // 1. Fetch Chat History
-    const fetchChatHistory = async () => {
-      try {
-        const res = await axios.get(`/api/incidents/${incidentId}/chat`);
-        setMessages(res.data.messages || []);
-      } catch (err) {
-        console.error('Failed to fetch chat history:', err);
-      }
-    };
+    if (!incidentId) return;
     fetchChatHistory();
+  }, [incidentId]);
 
-    // 2. Initialize authenticated Socket.io connection
-    socketRef.current = createAuthSocket({ transports: ['websocket', 'polling'] });
-    
-    // Join the specific incident room
-    socketRef.current.emit('join-incident-room', incidentId);
+  useEffect(() => {
+    if (!incidentId || !socket) return;
 
-    // Listen for new messages (deduped by id)
-    socketRef.current.on('new-chat-message', (msg) => {
+    const handleNewChatMessage = (msg) => {
+      if (msg?.incident_id && String(msg.incident_id) !== String(incidentId)) return;
       setMessages((prev) => {
         if (msg?.id && prev.some((m) => m.id === msg.id)) {
           return prev;
         }
         return [...prev, msg];
       });
-    });
+    };
+
+    const handleReconnect = () => {
+      // SocketContext automatically re-emits join-incident-room on connect; sync any missed history
+      fetchChatHistory();
+    };
+
+    joinIncidentRoom(incidentId);
+    socket.on('new-chat-message', handleNewChatMessage);
+    socket.on('connect', handleReconnect);
 
     return () => {
-      if (socketRef.current) {
-        socketRef.current.off('new-chat-message');
-        socketRef.current.disconnect();
-      }
+      socket.off('new-chat-message', handleNewChatMessage);
+      socket.off('connect', handleReconnect);
+      leaveIncidentRoom(incidentId);
     };
-  }, [incidentId]);
+  }, [incidentId, socket, joinIncidentRoom, leaveIncidentRoom]);
 
   // Auto-scroll to bottom when messages change
   useEffect(() => {
@@ -57,7 +67,7 @@ const IncidentChat = ({ incidentId, incidentStatus }) => {
 
   const handleSendMessage = async (e) => {
     e.preventDefault();
-    if (!newMessage.trim() || incidentStatus === 'Resolved') return;
+    if (!newMessage.trim() || isChatClosed) return;
 
     setSending(true);
     try {
@@ -121,7 +131,7 @@ const IncidentChat = ({ incidentId, incidentStatus }) => {
       </div>
 
       {/* Chat Input Box */}
-      {incidentStatus !== 'Resolved' ? (
+      {!isChatClosed ? (
         <div style={{ padding: '15px', backgroundColor: 'var(--card-bg)', borderTop: '1px solid var(--border-color)' }}>
           <form onSubmit={handleSendMessage} style={{ display: 'flex', gap: '10px' }}>
             <input
@@ -164,7 +174,9 @@ const IncidentChat = ({ incidentId, incidentStatus }) => {
         </div>
       ) : (
         <div style={{ padding: '15px', backgroundColor: 'var(--card-bg)', borderTop: '1px solid var(--border-color)', textAlign: 'center', color: 'var(--text-muted)', fontSize: '14px' }}>
-          This incident is resolved. Chat is closed.
+          {incidentStatus === 'False Alarm'
+            ? 'This incident was closed as a False Alarm. Chat is closed.'
+            : 'This incident is resolved. Chat is closed.'}
         </div>
       )}
     </div>

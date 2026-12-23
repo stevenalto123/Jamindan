@@ -1,10 +1,10 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useParams, useNavigate, Link } from 'react-router-dom';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { copyTextSafe } from '../utils/clipboard';
 import { useReactToPrint } from 'react-to-print';
-import { useAuth } from '../context/AuthContext';
+import { useAuth, BACKEND_URL } from '../context/AuthContext';
 import MapDisplay from '../components/MapDisplay';
 import LiveStreamBroadcaster from '../components/LiveStreamBroadcaster';
 import LiveStreamViewer from '../components/LiveStreamViewer';
@@ -29,10 +29,56 @@ import {
 } from 'lucide-react';
 import { STATUSES } from './IncidentList';
 
+const getSafeVideoUrl = (rawPath) => {
+  if (!rawPath || typeof rawPath !== 'string') return null;
+  const trimmed = rawPath.trim();
+  if (!trimmed) return null;
+  if (trimmed.startsWith('/')) {
+    return `${BACKEND_URL}${trimmed}`;
+  }
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'https:' || parsed.protocol === 'http:') {
+      return parsed.href;
+    }
+  } catch (e) {
+    return null;
+  }
+  return null;
+};
+
+const isCloudinaryVideoUrl = (url) => {
+  try {
+    const parsed = new URL(url);
+    return parsed.hostname.toLowerCase() === 'res.cloudinary.com' && parsed.pathname.includes('/video/upload/');
+  } catch (e) {
+    return false;
+  }
+};
+
+const getPlayableVideoUrl = (rawPath) => {
+  const url = getSafeVideoUrl(rawPath);
+  if (!url) return null;
+  if (isCloudinaryVideoUrl(url) && !url.includes('/video/upload/f_mp4')) {
+    return url.replace('/video/upload/', '/video/upload/f_mp4,vc_h264,ac_aac/');
+  }
+  return url;
+};
+
+const getDownloadVideoUrl = (rawPath) => {
+  const url = getSafeVideoUrl(rawPath);
+  if (!url) return null;
+  if (isCloudinaryVideoUrl(url) && !url.includes('/video/upload/fl_attachment')) {
+    return url.replace('/video/upload/', '/video/upload/fl_attachment,f_mp4/');
+  }
+  return url;
+};
+
 const TrackStatus = () => {
   const { id } = useParams();
   const navigate = useNavigate();
   const { user } = useAuth();
+  const { socket, joinIncidentRoom, leaveIncidentRoom } = useSocket();
   
   const [isMobile, setIsMobile] = useState(window.innerWidth < 768);
   useEffect(() => {
@@ -139,31 +185,33 @@ const TrackStatus = () => {
     fetchIncidentDetail();
   }, [id]);
 
-  // Listen for real-time status updates
+  // Listen for real-time status & video updates via shared authenticated SocketContext
   useEffect(() => {
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    
-    // Use the same incident room used for chat
-    socket.emit('join-incident-room', id);
+    if (!id || !socket) return;
 
-    socket.on('incident-status-updated', (data) => {
-      // Refresh the page data if the update belongs to the current incident
-      // We check data.incidentId just in case, though the room ensures it
-      if (String(data.incidentId) === String(id)) {
+    const handleStatusUpdate = (data) => {
+      if (String(data?.incidentId) === String(id) || String(data?.id) === String(id)) {
+        fetchIncidentDetail();
+        fetchVehicles();
+      }
+    };
+
+    const handleVideoUpdate = (data) => {
+      if (String(data?.incidentId) === String(id) || String(data?.id) === String(id)) {
         fetchIncidentDetail();
       }
-    });
+    };
 
-    socket.on('incident-video-updated', (data) => {
-      if (String(data.incidentId) === String(id) || String(data.id) === String(id)) {
-        fetchIncidentDetail();
-      }
-    });
+    joinIncidentRoom(id);
+    socket.on('incident-status-updated', handleStatusUpdate);
+    socket.on('incident-video-updated', handleVideoUpdate);
 
     return () => {
-      socket.disconnect();
+      socket.off('incident-status-updated', handleStatusUpdate);
+      socket.off('incident-video-updated', handleVideoUpdate);
+      leaveIncidentRoom(id);
     };
-  }, [id]);
+  }, [id, socket, joinIncidentRoom, leaveIncidentRoom]);
 
   // Track Responder's real live GPS location (works both inside and outside Jamindan)
   useEffect(() => {
@@ -379,6 +427,10 @@ const TrackStatus = () => {
   const statusFlow = ['Pending', 'Acknowledged', 'Responding', 'On Scene', 'Resolved'];
   const currentIndex = statusFlow.indexOf(incident.status);
 
+  const formattedIncidentCode = incident?.code
+    ? (String(incident.code).startsWith('#') ? incident.code : `#${incident.code}`)
+    : '';
+
   // Check if we should show live stream to resident
   const canResidentSeeStream = incident.status !== 'Pending' && incident.status !== 'Resolved' && incident.status !== 'False Alarm';
 
@@ -420,7 +472,7 @@ const TrackStatus = () => {
             left: isMobile ? '8%' : '10%', 
             right: isMobile ? '8%' : '10%', 
             height: isMobile ? '3px' : '4px', 
-            backgroundColor: '#e2e8f0', 
+            backgroundColor: 'var(--border-color)', 
             zIndex: 1, 
             transform: 'translateY(-50%)' 
           }}>
@@ -432,9 +484,9 @@ const TrackStatus = () => {
                 width: isMobile ? '26px' : '32px', 
                 height: isMobile ? '26px' : '32px', 
                 borderRadius: '50%', 
-                backgroundColor: idx <= currentIndex ? 'var(--primary-color)' : '#fff',
-                border: `${isMobile ? '2px' : '3px'} solid ${idx <= currentIndex ? 'var(--primary-color)' : '#e2e8f0'}`,
-                color: idx <= currentIndex ? '#fff' : '#cbd5e1',
+                backgroundColor: idx <= currentIndex ? 'var(--primary-color)' : 'var(--card-bg)',
+                border: `${isMobile ? '2px' : '3px'} solid ${idx <= currentIndex ? 'var(--primary-color)' : 'var(--border-color)'}`,
+                color: idx <= currentIndex ? '#fff' : 'var(--text-muted)',
                 display: 'flex', alignItems: 'center', justifyContent: 'center',
                 fontWeight: 'bold', fontSize: isMobile ? '11px' : '14px', transition: 'all 0.3s'
               }}>
@@ -562,37 +614,42 @@ const TrackStatus = () => {
         </div>
       )}
 
-      {incident.video_path && (
-        <div style={{ marginTop: '14px' }}>
-          <h4 style={{ fontSize: '12px', textTransform: 'uppercase', color: 'var(--text-light)', marginBottom: '6px', letterSpacing: '0.4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
-            <Video size={14} color="var(--primary-color)" /> Official Video Evidence
-          </h4>
-          <video 
-            controls 
-            playsInline
-            preload="metadata"
-            src={incident.video_path?.startsWith('http') ? incident.video_path : `https://jamindan.onrender.com${incident.video_path}`} 
-            style={{ width: '100%', maxHeight: isMobile ? '260px' : '320px', backgroundColor: '#000', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'block' }} 
-          />
-          <div style={{ marginTop: '6px', display: 'flex', justifyContent: 'flex-end' }}>
-            <a 
-              href={incident.video_path?.startsWith('http') ? incident.video_path : `https://jamindan.onrender.com${incident.video_path}`}
-              download={`Incident_${incident.code}_Evidence.mp4`}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="btn btn-outline"
-              style={{ fontSize: '11px', padding: '4px 8px', height: 'auto', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
-            >
-              <Download size={12} /> Download Video Evidence
-            </a>
+      {incident.video_path && (() => {
+        const playableVideoUrl = getPlayableVideoUrl(incident.video_path);
+        const downloadVideoUrl = getDownloadVideoUrl(incident.video_path);
+        if (!playableVideoUrl) return null;
+        return (
+          <div className="no-print" style={{ marginTop: '14px' }}>
+            <h4 style={{ fontSize: '12px', textTransform: 'uppercase', color: 'var(--text-light)', marginBottom: '6px', letterSpacing: '0.4px', display: 'flex', alignItems: 'center', gap: '6px' }}>
+              <Video size={14} color="var(--primary-color)" /> Official Video Evidence
+            </h4>
+            <video 
+              controls 
+              playsInline
+              preload="metadata"
+              src={playableVideoUrl} 
+              style={{ width: '100%', maxHeight: isMobile ? '260px' : '320px', backgroundColor: '#000', borderRadius: '8px', border: '1px solid var(--border-color)', display: 'block' }} 
+            />
+            <div style={{ marginTop: '6px', display: 'flex', justifyContent: 'flex-end' }}>
+              <a 
+                href={downloadVideoUrl || playableVideoUrl}
+                download={`Incident_${incident.code}_Evidence.mp4`}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="btn btn-outline"
+                style={{ fontSize: '11px', padding: '4px 8px', height: 'auto', display: 'inline-flex', alignItems: 'center', gap: '4px' }}
+              >
+                <Download size={12} /> Download Video Evidence
+              </a>
+            </div>
           </div>
-        </div>
-      )}
+        );
+      })()}
     </div>
   );
 
   const renderMapCard = () => (
-    <div className="card" style={{ marginBottom: 0, padding: isMobile ? '14px' : '20px' }}>
+    <div className="card no-print" style={{ marginBottom: 0, padding: isMobile ? '14px' : '20px' }}>
       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: isMobile ? 'flex-start' : 'center', marginBottom: '10px', flexWrap: 'wrap', gap: '8px' }}>
         <div style={{ flex: '1 1 200px' }}>
           <h3 className="card-title" style={{ margin: 0, fontSize: isMobile ? '14px' : '15px' }}>Incident Location</h3>
@@ -637,7 +694,7 @@ const TrackStatus = () => {
   );
 
   const renderResponderQuickActions = () => {
-    if (user?.role !== 'Responder' || incident.status === 'Resolved' || incident.status === 'False Alarm') {
+    if (user?.role !== 'Responder' || !['Acknowledged', 'Responding', 'On Scene'].includes(incident.status)) {
       return null;
     }
 
@@ -777,7 +834,13 @@ const TrackStatus = () => {
           </div>
         )}
 
-        {incident.status !== 'Resolved' && (
+        {(incident.status === 'Resolved' || incident.status === 'False Alarm') ? (
+          !incident.responder_id && (
+            <div style={{ padding: '10px 12px', backgroundColor: 'var(--card-alt)', borderRadius: '8px', border: '1px solid var(--border-color)', fontSize: '12px', color: 'var(--text-muted)' }}>
+              Dispatch is disabled because this incident is closed ({incident.status}).
+            </div>
+          )
+        ) : (
           <form onSubmit={handleAssignResponder}>
             <div className="form-group" style={{ marginBottom: '10px' }}>
               <label className="form-label" htmlFor="responderSelect" style={{ fontSize: '12px' }}>
@@ -795,21 +858,27 @@ const TrackStatus = () => {
                 {respondersList.filter(r => r.agency_type === 'BFP').length > 0 && (
                   <optgroup label="Bureau of Fire Protection (BFP)">
                     {respondersList.filter(r => r.agency_type === 'BFP').map(r => (
-                      <option key={r.id} value={r.id}>{r.full_name} (BFP)</option>
+                      <option key={r.id} value={r.id} disabled={r.is_active === 0}>
+                        {r.full_name} (BFP) — {r.is_active === 0 ? 'Inactive' : (r.is_on_duty === 1 ? 'On Duty' : 'Off Duty')}
+                      </option>
                     ))}
                   </optgroup>
                 )}
                 {respondersList.filter(r => r.agency_type === 'RHU').length > 0 && (
                   <optgroup label="Rural Health Unit / Medical (RHU)">
                     {respondersList.filter(r => r.agency_type === 'RHU').map(r => (
-                      <option key={r.id} value={r.id}>{r.full_name} (RHU)</option>
+                      <option key={r.id} value={r.id} disabled={r.is_active === 0}>
+                        {r.full_name} (RHU) — {r.is_active === 0 ? 'Inactive' : (r.is_on_duty === 1 ? 'On Duty' : 'Off Duty')}
+                      </option>
                     ))}
                   </optgroup>
                 )}
                 {respondersList.filter(r => !['BFP', 'RHU'].includes(r.agency_type)).length > 0 && (
                   <optgroup label="Jamindan Response Unit (MDRRMO)">
                     {respondersList.filter(r => !['BFP', 'RHU'].includes(r.agency_type)).map(r => (
-                      <option key={r.id} value={r.id}>{r.full_name} ({r.agency_type || 'MDRRMO'})</option>
+                      <option key={r.id} value={r.id} disabled={r.is_active === 0}>
+                        {r.full_name} ({r.agency_type || 'MDRRMO'}) — {r.is_active === 0 ? 'Inactive' : (r.is_on_duty === 1 ? 'On Duty' : 'Off Duty')}
+                      </option>
                     ))}
                   </optgroup>
                 )}
@@ -829,7 +898,7 @@ const TrackStatus = () => {
               >
                 <option value="">-- No Vehicle / Personnel Only --</option>
                 {vehiclesList.map(v => (
-                  <option key={v.id} value={v.id} disabled={v.status === 'Maintenance'}>
+                  <option key={v.id} value={v.id} disabled={v.status === 'Maintenance' || v.status === 'Dispatched'}>
                     [{v.agency}] {v.name} ({v.type}) — {v.status}
                   </option>
                 ))}
@@ -913,10 +982,10 @@ const TrackStatus = () => {
               </a>
               <button
                 type="button"
-                onClick={() => {
-                  const alertMsg = `[MDRRMO EMERGENCY ALERT] Incident #${incident.code} (${incident.type}) at ${incident.location_address || (incident.reporter_barangay ? `Brgy. ${incident.reporter_barangay}` : 'Jamindan')}. Details: ${incident.description}. Requesting PNP assistance / scene control.`;
-                  navigator.clipboard.writeText(alertMsg);
-                  alert('Copied PNP SMS dispatch text to clipboard!');
+                onClick={async () => {
+                  const alertMsg = `[MDRRMO EMERGENCY ALERT] Incident ${formattedIncidentCode} (${incident.type}) at ${incident.location_address || (incident.reporter_barangay ? `Brgy. ${incident.reporter_barangay}` : 'Jamindan')}. Details: ${incident.description}. Requesting PNP assistance / scene control.`;
+                  const ok = await copyTextSafe(alertMsg);
+                  alert(ok ? 'Copied PNP SMS dispatch text to clipboard!' : 'Unable to copy automatically on this browser.');
                 }}
                 className="btn btn-secondary"
                 style={{ padding: '4px 10px', height: '28px', fontSize: '11px', flex: isMobile ? '1 1 auto' : 'initial' }}
@@ -1210,7 +1279,7 @@ const TrackStatus = () => {
           </div>
         </div>
         <div style={{ fontSize: '12px', fontWeight: '700', color: '#1e293b', marginTop: '10px', textTransform: 'uppercase' }}>
-          Official Emergency Incident Report — #{incident.code} ({incident.status})
+          Official Emergency Incident Report — {formattedIncidentCode} ({incident.status})
         </div>
         <div style={{ fontSize: '11px', color: '#64748b', marginTop: '2px' }}>
           Generated on {new Date().toLocaleDateString('en-US', { month: 'long', day: 'numeric', year: 'numeric' })} at {new Date().toLocaleTimeString()}
@@ -1284,3 +1353,8 @@ const TrackStatus = () => {
 };
 
 export default TrackStatus;
+
+
+
+
+

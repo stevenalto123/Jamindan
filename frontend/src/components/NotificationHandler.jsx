@@ -1,13 +1,14 @@
 import React, { useEffect, useRef, useState, useCallback } from 'react';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { BellOff, ShieldAlert, Phone, MapPin, Eye, Volume2, AlertTriangle, X } from 'lucide-react';
 
 const NotificationHandler = () => {
   const { user } = useAuth();
-  const socketRef = useRef(null);
+  const { socket } = useSocket();
   const sirenAudioRef = useRef(null);
   const chimeAudioRef = useRef(null);
+  const lastSirenAlertRef = useRef({ key: null, at: 0 });
   const [isRinging, setIsRinging] = useState(false);
   const [activeAlert, setActiveAlert] = useState(null);
   const [audioBlocked, setAudioBlocked] = useState(false);
@@ -157,12 +158,23 @@ const NotificationHandler = () => {
   }, [startWebAudioSiren]);
 
   // Global user interaction listener: Any click/touch/keypress while ringing immediately unmutes audio
+  // (strictly ignoring silence/dismiss controls to avoid racing with stopAllAlarms)
   useEffect(() => {
     if (!isRinging) return;
 
-    const handleUserGestureToUnmute = () => {
+    const handleUserGestureToUnmute = (e) => {
+      if (window.isAlarmStopped) return;
+      const targetEl = e?.target?.nodeType === 1 ? e.target : e?.target?.parentElement;
+      if (targetEl && typeof targetEl.closest === 'function' && targetEl.closest('[data-alarm-control="stop"]')) {
+        return;
+      }
+
       if (webAudioCtxRef.current && webAudioCtxRef.current.state === 'suspended') {
         webAudioCtxRef.current.resume().then(() => {
+          if (window.isAlarmStopped) {
+            stopWebAudioSiren();
+            return;
+          }
           setAudioBlocked(false);
         }).catch(() => {});
       }
@@ -171,6 +183,11 @@ const NotificationHandler = () => {
         siren.volume = 1.0;
         siren.muted = false;
         siren.play().then(() => {
+          if (window.isAlarmStopped) {
+            siren.pause();
+            siren.currentTime = 0;
+            return;
+          }
           setAudioBlocked(false);
         }).catch(() => {});
       }
@@ -185,7 +202,7 @@ const NotificationHandler = () => {
       window.removeEventListener('touchstart', handleUserGestureToUnmute, { capture: true });
       window.removeEventListener('keydown', handleUserGestureToUnmute, { capture: true });
     };
-  }, [isRinging]);
+  }, [isRinging, stopWebAudioSiren]);
 
   const playChime = useCallback(() => {
     const chime = chimeAudioRef.current || document.getElementById('chime-audio');
@@ -216,7 +233,7 @@ const NotificationHandler = () => {
   }, [stopAllAlarms]);
 
   useEffect(() => {
-    if (!user) return;
+    if (!user || !socket) return;
 
     // Safely check Notification API permission on mount
     try {
@@ -227,8 +244,17 @@ const NotificationHandler = () => {
       console.warn('Notification permission check failed:', e);
     }
 
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
+    const shouldDedupeAlert = (category, data) => {
+      const id = data?.incidentId || data?.id || data?.code;
+      if (!id) return false;
+      const key = `${category}:${id}`;
+      const now = Date.now();
+      if (lastSirenAlertRef.current.key === key && now - lastSirenAlertRef.current.at < 3000) {
+        return true;
+      }
+      lastSirenAlertRef.current = { key, at: now };
+      return false;
+    };
 
     // Listener for SOS Panic Alerts (Admins ALWAYS alerted; on-duty Responders alerted)
     const handleSosAlert = (data) => {
@@ -236,6 +262,7 @@ const NotificationHandler = () => {
       const isResponderOnDuty = user.role === 'Responder' && user.is_on_duty !== 0;
 
       if (isAdmin || isResponderOnDuty) {
+        if (shouldDedupeAlert('sos', data)) return;
         playSiren(data);
         showNotification(
           '🚨 CRITICAL SOS PANIC ALERT!',
@@ -244,10 +271,8 @@ const NotificationHandler = () => {
       }
     };
 
-    socket.on('sos-panic-alert', handleSosAlert);
-
     // Listener for general new incidents
-    socket.on('new-incident', (data) => {
+    const handleNewIncident = (data) => {
       if (data && data.type === 'SOS Panic') {
         handleSosAlert(data);
         return;
@@ -257,15 +282,16 @@ const NotificationHandler = () => {
       const isResponderOnDuty = user.role === 'Responder' && user.is_on_duty !== 0;
 
       if (isAdmin || isResponderOnDuty) {
+        if (shouldDedupeAlert('new', data)) return;
         playSiren(data);
         showNotification(
           '🚨 URGENT: ' + (data?.type || 'Emergency Report'),
           'Incident ' + (data?.code || '') + ' reported by ' + (data?.reporterName || 'Resident') + ' in Jamindan.'
         );
       }
-    });
+    };
 
-    socket.on('responder-dispatched', (data) => {
+    const handleResponderDispatched = (data) => {
       const isTargetResponder = user.role === 'Responder' && user.is_on_duty !== 0 && String(data.responderId) === String(user.id);
 
       if (isTargetResponder) {
@@ -280,8 +306,8 @@ const NotificationHandler = () => {
           reporterPhone: data.reporterPhone,
           barangay: data.barangay,
           description: data.description || (data.isBackup
-            ? `You have been dispatched as BACKUP assistance for Incident #${data.code}. Respond immediately.`
-            : `You have been dispatched to Incident #${data.code}. Respond immediately.`),
+            ? `You have been dispatched as BACKUP assistance for Incident ${data.code}. Respond immediately.`
+            : `You have been dispatched to Incident ${data.code}. Respond immediately.`),
           isBackup: Boolean(data.isBackup)
         });
         showNotification(
@@ -289,9 +315,9 @@ const NotificationHandler = () => {
           `You have been assigned to Incident ${data.code}. Please respond immediately.`
         );
       }
-    });
+    };
 
-    socket.on('agency-handoff', (data) => {
+    const handleAgencyHandoff = (data) => {
       if (user.role === 'Responder' && user.is_on_duty !== 0) {
         const userAgency = (user.agency_type || 'MDRRMO').toUpperCase();
         const target = (data.leadAgency || '').toUpperCase();
@@ -308,9 +334,9 @@ const NotificationHandler = () => {
           );
         }
       }
-    });
+    };
 
-    socket.on('incident-status-updated', (data) => {
+    const handleStatusUpdated = (data) => {
       if (user.role === 'Resident' && String(data.reporterId) === String(user.id) && data.status) {
         playChime();
         let message = 'Your incident ' + (data.code || '') + ' status was updated to ' + data.status + '.';
@@ -325,13 +351,29 @@ const NotificationHandler = () => {
         }
         showNotification('Update on your Emergency', message);
       }
-    });
+    };
+
+    socket.on('sos-panic-alert', handleSosAlert);
+    socket.on('new-incident', handleNewIncident);
+    socket.on('responder-dispatched', handleResponderDispatched);
+    socket.on('agency-handoff', handleAgencyHandoff);
+    socket.on('incident-status-updated', handleStatusUpdated);
 
     return () => {
-      if (socketRef.current) socketRef.current.disconnect();
-      stopAllAlarms();
+      socket.off('sos-panic-alert', handleSosAlert);
+      socket.off('new-incident', handleNewIncident);
+      socket.off('responder-dispatched', handleResponderDispatched);
+      socket.off('agency-handoff', handleAgencyHandoff);
+      socket.off('incident-status-updated', handleStatusUpdated);
     };
-  }, [user, playSiren, playChime, showNotification, stopAllAlarms]);
+  }, [user, socket, playSiren, playChime, showNotification]);
+
+  // Stop alarms if user logs out
+  useEffect(() => {
+    if (!user) {
+      stopAllAlarms();
+    }
+  }, [user, stopAllAlarms]);
 
   const isSos = activeAlert?.type === 'SOS Panic';
 
@@ -404,6 +446,8 @@ const NotificationHandler = () => {
                 </div>
               </div>
               <button
+                type="button"
+                data-alarm-control="stop"
                 onClick={stopAllAlarms}
                 style={{
                   background: 'rgba(255, 255, 255, 0.2)',
@@ -429,7 +473,24 @@ const NotificationHandler = () => {
               {/* Autoplay blocked banner */}
               {audioBlocked && (
                 <button
-                  onClick={startWebAudioSiren}
+                  type="button"
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    if (window.isAlarmStopped) return;
+                    startWebAudioSiren();
+                    const siren = sirenAudioRef.current || document.getElementById('siren-audio');
+                    if (siren) {
+                      siren.volume = 1.0;
+                      siren.muted = false;
+                      siren.play().then(() => {
+                        if (window.isAlarmStopped) {
+                          siren.pause();
+                          siren.currentTime = 0;
+                        }
+                      }).catch(() => {});
+                    }
+                    setAudioBlocked(false);
+                  }}
                   style={{
                     backgroundColor: '#fef2f2',
                     border: '2px solid #ef4444',
@@ -520,6 +581,8 @@ const NotificationHandler = () => {
               {/* Action Buttons */}
               <div style={{ display: 'flex', gap: '12px', marginTop: '6px' }}>
                 <button
+                  type="button"
+                  data-alarm-control="stop"
                   onClick={stopAllAlarms}
                   style={{
                     flex: '1 1 140px',
@@ -544,6 +607,8 @@ const NotificationHandler = () => {
 
                 {activeAlert.incidentId && (
                   <button
+                    type="button"
+                    data-alarm-control="stop"
                     onClick={() => handleNavigateToIncident(activeAlert.incidentId)}
                     style={{
                       flex: '2 1 200px',
@@ -573,7 +638,7 @@ const NotificationHandler = () => {
         </div>
       )}
 
-      {/* Floating Bottom Controls for unmuting or stopping */}
+      {/* Floating Bottom Controls for unmuting or stopping (kept above modal overlay zIndex) */}
       {isRinging && (
         <div
           style={{
@@ -581,7 +646,7 @@ const NotificationHandler = () => {
             bottom: '30px',
             left: '50%',
             transform: 'translateX(-50%)',
-            zIndex: 99999,
+            zIndex: 1000001,
             display: 'flex',
             gap: '12px',
             alignItems: 'center',
@@ -595,12 +660,18 @@ const NotificationHandler = () => {
               type="button"
               onClick={(e) => {
                 e.stopPropagation();
+                if (window.isAlarmStopped) return;
                 startWebAudioSiren();
                 const siren = sirenAudioRef.current || document.getElementById('siren-audio');
                 if (siren) {
                   siren.volume = 1.0;
                   siren.muted = false;
-                  siren.play().catch(() => {});
+                  siren.play().then(() => {
+                    if (window.isAlarmStopped) {
+                      siren.pause();
+                      siren.currentTime = 0;
+                    }
+                  }).catch(() => {});
                 }
                 setAudioBlocked(false);
               }}
@@ -628,6 +699,7 @@ const NotificationHandler = () => {
           {(!activeAlert || audioBlocked) && (
             <button
               type="button"
+              data-alarm-control="stop"
               onClick={stopAllAlarms}
               style={{
                 backgroundColor: '#dc2626',
@@ -657,8 +729,8 @@ const NotificationHandler = () => {
           100% { box-shadow: 0 25px 70px rgba(220, 38, 38, 0.6); }
         }
         @keyframes panic-pill-bounce {
-          0%, 100% { transform: translateX(-50%) scale(1); }
-          50% { transform: translateX(-50%) scale(1.05); }
+          0%, 100% { transform: scale(1); }
+          50% { transform: scale(1.05); }
         }
       `}</style>
     </>

@@ -77,12 +77,12 @@ const AdminVehicles = () => {
     }
   };
 
-  const getStatusColor = (status) => {
+  const getStatusStyle = (status) => {
     switch (status) {
-      case 'Available': return 'var(--success-color)'; // Green
-      case 'Dispatched': return 'var(--danger-color)'; // Red
-      case 'Maintenance': return 'var(--warning-color)'; // Orange
-      default: return 'var(--text-light)';
+      case 'Available': return { color: 'var(--success-color)', bg: 'rgba(46, 204, 113, 0.16)' };
+      case 'Dispatched': return { color: 'var(--danger-color)', bg: 'rgba(231, 76, 60, 0.16)' };
+      case 'Maintenance': return { color: 'var(--warning-color)', bg: 'rgba(243, 156, 18, 0.16)' };
+      default: return { color: 'var(--text-light)', bg: 'var(--card-alt)' };
     }
   };
 
@@ -172,28 +172,33 @@ const AdminVehicles = () => {
               </div>
 
               {/* Status Toggle Button */}
-              <button
-                onClick={() => handleStatusChange(vehicle.id, vehicle.status)}
-                style={{
-                  width: '100%',
-                  padding: '12px',
-                  borderRadius: '8px',
-                  border: 'none',
-                  backgroundColor: `${getStatusColor(vehicle.status)}20`, // 20% opacity background
-                  color: getStatusColor(vehicle.status),
-                  fontSize: '14px',
-                  fontWeight: 'bold',
-                  display: 'flex',
-                  alignItems: 'center',
-                  justifyContent: 'center',
-                  gap: '8px',
-                  cursor: 'pointer',
-                  transition: 'background 0.2s'
-                }}
-              >
-                {getStatusIcon(vehicle.status)}
-                {vehicle.status.toUpperCase()}
-              </button>
+              {(() => {
+                const statusStyle = getStatusStyle(vehicle.status);
+                return (
+                  <button
+                    onClick={() => handleStatusChange(vehicle.id, vehicle.status)}
+                    style={{
+                      width: '100%',
+                      padding: '12px',
+                      borderRadius: '8px',
+                      border: 'none',
+                      backgroundColor: statusStyle.bg,
+                      color: statusStyle.color,
+                      fontSize: '14px',
+                      fontWeight: 'bold',
+                      display: 'flex',
+                      alignItems: 'center',
+                      justifyContent: 'center',
+                      gap: '8px',
+                      cursor: 'pointer',
+                      transition: 'background 0.2s'
+                    }}
+                  >
+                    {getStatusIcon(vehicle.status)}
+                    {vehicle.status.toUpperCase()}
+                  </button>
+                );
+              })()}
             </div>
           ))}
         </div>

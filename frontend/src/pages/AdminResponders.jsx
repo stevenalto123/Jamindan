@@ -17,7 +17,7 @@ const AdminResponders = () => {
   useEffect(() => {
     const fetchResponders = async () => {
       try {
-        const res = await axios.get('/api/users', { params: { limit: 500 } });
+        const res = await axios.get('/api/users', { params: { role: 'Admin,Responder', limit: 100 } });
         const validOfficers = (res.data.users || []).filter(u => u.role === 'Responder' || u.role === 'Admin');
         setResponders(validOfficers);
       } catch (err) {

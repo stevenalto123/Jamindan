@@ -6,6 +6,7 @@ import { ShieldAlert, AlertCircle, ArrowLeft, RefreshCw, Layers, Maximize, Minim
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { hapticTap } from '../utils/haptics';
+import { escapeHtml } from '../utils/escapeHtml';
 
 const CommandMap = ({ isWidget = false }) => {
   const { user } = useAuth();
@@ -17,6 +18,8 @@ const CommandMap = ({ isWidget = false }) => {
   const mapRef = useRef(null);
   const incidentLayerRef = useRef(null);
   const responderLayerRef = useRef(null);
+  const incidentMarkersRef = useRef(new Map());
+  const responderMarkersRef = useRef(new Map());
   
   const [incidents, setIncidents] = useState([]);
   const [responders, setResponders] = useState([]);
@@ -31,6 +34,8 @@ const CommandMap = ({ isWidget = false }) => {
     return { bg: 'rgba(56, 189, 248, 0.2)', text: '#38bdf8', border: '#0284c7', label: 'MDRRMO' };
   };
   const [isFullscreen, setIsFullscreen] = useState(false);
+  const [isPseudoFullscreen, setIsPseudoFullscreen] = useState(false);
+  const isAnyFullscreen = isFullscreen || isPseudoFullscreen;
   const [mapStyle, setMapStyle] = useState('street');
   const [showStyleMenu, setShowStyleMenu] = useState(false);
   const tileLayerRef = useRef(null);
@@ -127,6 +132,8 @@ const CommandMap = ({ isWidget = false }) => {
     
     return () => {
       clearInterval(interval);
+      incidentMarkersRef.current.clear();
+      responderMarkersRef.current.clear();
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -161,38 +168,77 @@ const CommandMap = ({ isWidget = false }) => {
     }
   }, [mapStyle]);
 
-  // Fullscreen Handler (with iOS Safari / unsupported browser fallback)
+  // Fullscreen Handler (with CSS pseudo-fullscreen fallback for iOS Safari / unsupported browsers)
   const toggleFullscreen = () => {
     hapticTap();
+    if (isPseudoFullscreen) {
+      setIsPseudoFullscreen(false);
+      setTimeout(() => {
+        if (mapRef.current) mapRef.current.invalidateSize();
+      }, 200);
+      return;
+    }
     const fsElement = document.fullscreenElement || document.webkitFullscreenElement;
     if (!fsElement) {
       const target = containerRef.current;
       const reqFs = target?.requestFullscreen || target?.webkitRequestFullscreen;
       if (reqFs) {
         Promise.resolve(reqFs.call(target)).catch((err) => {
-          console.warn(`Fullscreen unavailable: ${err?.message || err}`);
+          console.warn(`Native fullscreen unavailable, using CSS pseudo-fullscreen: ${err?.message || err}`);
+          setIsPseudoFullscreen(true);
+          setTimeout(() => {
+            if (mapRef.current) mapRef.current.invalidateSize();
+          }, 200);
         });
+      } else {
+        setIsPseudoFullscreen(true);
+        setTimeout(() => {
+          if (mapRef.current) mapRef.current.invalidateSize();
+        }, 200);
       }
     } else {
       const exitFs = document.exitFullscreen || document.webkitExitFullscreen;
       if (exitFs) {
-        Promise.resolve(exitFs.call(document)).catch(() => {});
+        Promise.resolve(exitFs.call(document)).catch(() => {
+          setIsPseudoFullscreen(false);
+        });
       }
     }
   };
 
   useEffect(() => {
     const handleFullscreenChange = () => {
-      setIsFullscreen(Boolean(document.fullscreenElement || document.webkitFullscreenElement));
+      const active = Boolean(document.fullscreenElement || document.webkitFullscreenElement);
+      setIsFullscreen(active);
+      if (active) setIsPseudoFullscreen(false);
       // Let leaflet know the container size changed
       setTimeout(() => {
         if (mapRef.current) mapRef.current.invalidateSize();
       }, 200);
     };
+    const handleKeyDown = (e) => {
+      if (e.key === 'Escape' && isPseudoFullscreen) {
+        setIsPseudoFullscreen(false);
+      }
+    };
     document.addEventListener('fullscreenchange', handleFullscreenChange);
     document.addEventListener('webkitfullscreenchange', handleFullscreenChange);
-    return () => document.removeEventListener('fullscreenchange', handleFullscreenChange);
-  }, []);
+    document.addEventListener('keydown', handleKeyDown);
+    return () => {
+      document.removeEventListener('fullscreenchange', handleFullscreenChange);
+      document.removeEventListener('webkitfullscreenchange', handleFullscreenChange);
+      document.removeEventListener('keydown', handleKeyDown);
+    };
+  }, [isPseudoFullscreen]);
+
+  useEffect(() => {
+    if (mapRef.current) {
+      const timer = setTimeout(() => {
+        if (mapRef.current) mapRef.current.invalidateSize();
+      }, 220);
+      return () => clearTimeout(timer);
+    }
+  }, [isMobile, isPseudoFullscreen, isFullscreen]);
 
   const filteredIncidents = incidents.filter(inc => {
     if (agencyFilter === 'ALL') return true;
@@ -214,43 +260,84 @@ const CommandMap = ({ isWidget = false }) => {
     return () => { delete window.__goToIncident; };
   }, [navigate]);
 
+  // Reconcile incident & responder Leaflet markers in place by ID so open popups are never destroyed on 5s poll
   useEffect(() => {
-    if (!mapRef.current) return;
+    if (!mapRef.current || !incidentLayerRef.current || !responderLayerRef.current) return;
 
-    if (incidentLayerRef.current) incidentLayerRef.current.clearLayers();
-    if (responderLayerRef.current) responderLayerRef.current.clearLayers();
+    const activeIncidentIds = new Set();
 
     filteredIncidents.forEach(inc => {
-      if (inc.location_lat && inc.location_lng) {
+      const lat = Number(inc.location_lat);
+      const lng = Number(inc.location_lng);
+      if (inc.location_lat === null || inc.location_lat === undefined || inc.location_lng === null || inc.location_lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
+
+      const key = String(inc.id);
+      activeIncidentIds.add(key);
+
+      const badge = getAgencyBadge(inc.lead_agency);
+      const safeIncidentId = Number.parseInt(inc.id, 10);
+      const buttonHtml = Number.isInteger(safeIncidentId)
+        ? `<button onclick="if(window.__goToIncident){window.__goToIncident('${safeIncidentId}')}else{window.location.href='/incidents/${safeIncidentId}'}" class="popup-btn">View & Dispatch</button>`
+        : '';
+      const popupHtml = `
+          <div class="premium-popup">
+            <b class="popup-title">${escapeHtml(inc.type)}</b>
+            <span class="popup-code">CODE: ${escapeHtml(inc.code)}</span>
+            <div style="margin: 6px 0;">
+              <span style="background: ${badge.bg}; color: ${badge.text}; border: 1px solid ${badge.border}; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 6px; letter-spacing: 0.5px; display: inline-block;">
+                ${escapeHtml(badge.label)}
+              </span>
+            </div>
+            <div class="popup-status">${escapeHtml(inc.status)}</div>
+            <p class="popup-address">${escapeHtml(inc.location_address || 'GPS Coordinates Only')}</p>
+            ${buttonHtml}
+          </div>
+        `;
+
+      const existing = incidentMarkersRef.current.get(key);
+      if (existing) {
+        const curPos = existing.marker.getLatLng();
+        if (Math.abs(curPos.lat - lat) > 1e-7 || Math.abs(curPos.lng - lng) > 1e-7) {
+          existing.marker.setLatLng([lat, lng]);
+        }
+        if (existing.popupHtml !== popupHtml) {
+          existing.marker.setPopupContent(popupHtml);
+          existing.popupHtml = popupHtml;
+        }
+      } else {
         const customIcon = L.divIcon({
           className: 'custom-div-icon',
           html: `<div class="radar-ripple"><div class="radar-core"></div></div>`,
           iconSize: [40, 40],
           iconAnchor: [20, 20]
         });
-
-        const badge = getAgencyBadge(inc.lead_agency);
-        const marker = L.marker([inc.location_lat, inc.location_lng], { icon: customIcon });
-        marker.bindPopup(`
-          <div class="premium-popup">
-            <b class="popup-title">${inc.type}</b>
-            <span class="popup-code">CODE: ${inc.code}</span>
-            <div style="margin: 6px 0;">
-              <span style="background: ${badge.bg}; color: ${badge.text}; border: 1px solid ${badge.border}; font-size: 11px; font-weight: 800; padding: 2px 8px; border-radius: 6px; letter-spacing: 0.5px; display: inline-block;">
-                ${badge.label}
-              </span>
-            </div>
-            <div class="popup-status">${inc.status}</div>
-            <p class="popup-address">${inc.location_address || 'GPS Coordinates Only'}</p>
-            <button onclick="if(window.__goToIncident){window.__goToIncident('${inc.id}')}else{window.location.href='/incidents/${inc.id}'}" class="popup-btn">View & Dispatch</button>
-          </div>
-        `);
+        const marker = L.marker([lat, lng], { icon: customIcon });
+        marker.bindPopup(popupHtml);
         incidentLayerRef.current.addLayer(marker);
+        incidentMarkersRef.current.set(key, { marker, popupHtml });
       }
     });
 
+    for (const [key, entry] of incidentMarkersRef.current.entries()) {
+      if (!activeIncidentIds.has(key)) {
+        incidentLayerRef.current.removeLayer(entry.marker);
+        incidentMarkersRef.current.delete(key);
+      }
+    }
+
+    const activeResponderIds = new Set();
+
     filteredResponders.forEach(resp => {
-      if (!resp.current_lat || !resp.current_lng) return;
+      const lat = Number(resp.current_lat);
+      const lng = Number(resp.current_lng);
+      if (resp.current_lat === null || resp.current_lat === undefined || resp.current_lng === null || resp.current_lng === undefined || !Number.isFinite(lat) || !Number.isFinite(lng)) {
+        return;
+      }
+
+      const key = String(resp.id);
+      activeResponderIds.add(key);
 
       const isFire = resp.agency_type === 'BFP' || resp.agency_type === 'Fire';
       const isMedical = resp.agency_type === 'RHU' || resp.agency_type === 'Medical';
@@ -259,8 +346,17 @@ const CommandMap = ({ isWidget = false }) => {
       let iconHtml = '🏛️';
       if (isFire) { color = '#f97316'; iconHtml = '🔥'; }
       else if (isMedical) { color = '#10b981'; iconHtml = '⚕️'; }
-      
-      const customIcon = L.divIcon({
+      const iconKey = `${color}:${iconHtml}`;
+
+      const popupHtml = `
+        <div class="premium-popup">
+          <b style="color: ${color}; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">${escapeHtml(resp.agency_type || 'Responder')}</b>
+          <span style="font-weight: 800; font-size: 16px; color: white; display: block; margin: 4px 0;">${escapeHtml(resp.full_name)}</span>
+          <span style="font-size: 12px; color: #94a3b8;">${escapeHtml(resp.phone || '')}</span>
+        </div>
+      `;
+
+      const createResponderIcon = () => L.divIcon({
         className: 'custom-div-icon',
         html: `
           <div style="background-color: ${color}; width: 28px; height: 28px; border-radius: 50%; border: 3px solid #111; box-shadow: 0 0 15px ${color}80; display: flex; align-items: center; justify-content: center; font-size: 14px;">
@@ -271,38 +367,62 @@ const CommandMap = ({ isWidget = false }) => {
         iconAnchor: [14, 14]
       });
 
-      const marker = L.marker([resp.current_lat, resp.current_lng], { icon: customIcon });
-      marker.bindPopup(`
-        <div class="premium-popup">
-          <b style="color: ${color}; font-size: 13px; text-transform: uppercase; letter-spacing: 1px;">${resp.agency_type || 'Responder'}</b>
-          <span style="font-weight: 800; font-size: 16px; color: white; display: block; margin: 4px 0;">${resp.full_name}</span>
-          <span style="font-size: 12px; color: #94a3b8;">${resp.phone}</span>
-        </div>
-      `);
-      responderLayerRef.current.addLayer(marker);
+      const existing = responderMarkersRef.current.get(key);
+      if (existing) {
+        const curPos = existing.marker.getLatLng();
+        if (Math.abs(curPos.lat - lat) > 1e-7 || Math.abs(curPos.lng - lng) > 1e-7) {
+          existing.marker.setLatLng([lat, lng]);
+        }
+        if (existing.iconKey !== iconKey) {
+          existing.marker.setIcon(createResponderIcon());
+          existing.iconKey = iconKey;
+        }
+        if (existing.popupHtml !== popupHtml) {
+          existing.marker.setPopupContent(popupHtml);
+          existing.popupHtml = popupHtml;
+        }
+      } else {
+        const marker = L.marker([lat, lng], { icon: createResponderIcon() });
+        marker.bindPopup(popupHtml);
+        responderLayerRef.current.addLayer(marker);
+        responderMarkersRef.current.set(key, { marker, popupHtml, iconKey });
+      }
     });
+
+    for (const [key, entry] of responderMarkersRef.current.entries()) {
+      if (!activeResponderIds.has(key)) {
+        responderLayerRef.current.removeLayer(entry.marker);
+        responderMarkersRef.current.delete(key);
+      }
+    }
   }, [filteredIncidents, filteredResponders]);
 
   const panToIncident = (lat, lng) => {
-    if (mapRef.current && lat && lng) {
-      mapRef.current.setView([lat, lng], 17, { animate: true, duration: 1 });
+    const parsedLat = Number(lat);
+    const parsedLng = Number(lng);
+    if (mapRef.current && lat != null && lng != null && Number.isFinite(parsedLat) && Number.isFinite(parsedLng)) {
+      mapRef.current.setView([parsedLat, parsedLng], 17, { animate: true, duration: 1 });
     }
   };
 
   return (
     <div 
       ref={containerRef}
+      className={isPseudoFullscreen ? 'command-map-fullscreen' : ''}
       style={{ 
-        position: 'relative',
+        position: isPseudoFullscreen ? 'fixed' : 'relative',
+        inset: isPseudoFullscreen ? 0 : undefined,
+        zIndex: isPseudoFullscreen ? 99999 : undefined,
         display: 'flex', 
         flexDirection: 'column', 
-        height: isWidget ? '700px' : (isFullscreen ? '100vh' : (isMobile ? 'calc(100dvh - 140px)' : 'calc(100vh - 80px)')), 
+        height: isAnyFullscreen ? '100dvh' : (isWidget ? (isMobile ? '620px' : '700px') : '100dvh'), 
+        width: isPseudoFullscreen ? '100vw' : '100%',
         backgroundColor: '#0f172a', 
-        borderRadius: isWidget || !isFullscreen ? '20px' : '0', 
+        borderRadius: isWidget && !isAnyFullscreen ? '20px' : '0', 
         overflow: 'hidden', 
-        marginBottom: isWidget ? '24px' : '0',
-        boxShadow: isWidget ? '0 12px 32px rgba(0,0,0,0.2)' : 'none',
-        border: (isWidget || !isFullscreen) ? '1px solid #334155' : 'none'
+        marginBottom: isWidget && !isAnyFullscreen ? '24px' : '0',
+        boxShadow: isWidget && !isAnyFullscreen ? '0 12px 32px rgba(0,0,0,0.2)' : 'none',
+        border: (isWidget && !isAnyFullscreen) ? '1px solid #334155' : 'none'
       }}
     >
       <style>{`
@@ -442,7 +562,7 @@ const CommandMap = ({ isWidget = false }) => {
         top: 0, left: 0, right: 0
       }}>
         <div style={{ display: 'flex', alignItems: 'center', gap: isMobile ? '8px' : '16px' }}>
-          {!isWidget && !isFullscreen && (
+          {!isWidget && !isAnyFullscreen && (
             <button 
               onClick={() => navigate('/admin')}
               style={{ background: '#1e293b', border: '1px solid #334155', borderRadius: '10px', padding: isMobile ? '6px' : '8px', color: '#fff', cursor: 'pointer', display: 'flex', alignItems: 'center', transition: 'background 0.2s', flexShrink: 0 }}
@@ -478,16 +598,16 @@ const CommandMap = ({ isWidget = false }) => {
             onMouseOver={e => e.currentTarget.style.background = '#7dd3fc'}
             onMouseOut={e => e.currentTarget.style.background = '#38bdf8'}
           >
-            {isFullscreen ? <><Minimize size={isMobile ? 12 : 14} /> EXIT</> : <><Maximize size={isMobile ? 12 : 14} /> FULLSCREEN</>}
+            {isAnyFullscreen ? <><Minimize size={isMobile ? 12 : 14} /> EXIT</> : <><Maximize size={isMobile ? 12 : 14} /> FULLSCREEN</>}
           </button>
         </div>
       </div>
 
       {/* Main Map Content Wrapper */}
-      <div style={{ flex: 1, position: 'relative', marginTop: '60px', display: 'flex', flexDirection: isMobile ? 'column' : 'row' }}>
+      <div style={{ flex: 1, minHeight: 0, overflow: 'hidden', position: 'relative', marginTop: '60px', display: 'flex', flexDirection: isMobile ? 'column' : 'row' }}>
         
         {/* Map Container */}
-        <div ref={mapContainerRef} style={{ width: '100%', height: isMobile ? '55%' : '100%', backgroundColor: '#020617', flexShrink: 0 }}></div>
+        <div ref={mapContainerRef} style={{ width: '100%', flex: isMobile ? '1 1 52%' : '1 1 100%', minHeight: 0, height: isMobile ? 'auto' : '100%', maxHeight: 'none', backgroundColor: '#020617' }}></div>
 
         {/* Map Style Switcher */}
         <div style={{ position: 'absolute', top: '20px', right: isWidget ? '20px' : '80px', zIndex: 1000 }}>
@@ -547,14 +667,14 @@ const CommandMap = ({ isWidget = false }) => {
         <div style={isMobile ? { 
           position: 'relative',
           width: '100%',
-          height: '48%',
+          flex: '1 1 48%',
+          minHeight: 0,
           background: 'rgba(10, 18, 35, 0.98)', 
           borderTop: '2px solid rgba(56,189,248,0.3)',
           display: 'flex',
           flexDirection: 'column',
           zIndex: 1000,
-          overflow: 'hidden',
-          flexShrink: 0
+          overflow: 'hidden'
         } : { 
           position: 'absolute',
           top: '20px',

@@ -10,6 +10,64 @@ const { createImageUpload, createVideoUpload } = require('../config/cloudinary')
 const upload = createImageUpload(5);
 const uploadVideo = createVideoUpload(60);
 
+const ALLOWED_LEAD_AGENCIES = ['MDRRMO', 'BFP', 'PNP', 'RHU'];
+
+const isValidCloudinaryVideoUrl = (rawUrl) => {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:') return false;
+    if (parsed.hostname.toLowerCase() !== 'res.cloudinary.com') return false;
+    if (parsed.username || parsed.password) return false;
+    if (parsed.port && parsed.port !== '443') return false;
+    if (!parsed.pathname || parsed.pathname.length <= 1) return false;
+    return true;
+  } catch (e) {
+    return false;
+  }
+};
+
+const emitToIncidentScope = (io, incidentId, reporterId, event, payload) => {
+  if (!io) return;
+  let target = io.to('role:Admin').to('role:Responder').to(`incident-${incidentId}`);
+  if (reporterId) {
+    target = target.to(`user:${reporterId}`);
+  }
+  target.emit(event, payload);
+};
+
+const releaseIncidentVehicles = async (conn, incidentId, primaryVehicleId = null) => {
+  const [linkedRows] = await conn.query(
+    'SELECT vehicle_id FROM incident_vehicles WHERE incident_id = ?',
+    [incidentId]
+  );
+  const vehicleIds = new Set(linkedRows.map(r => Number(r.vehicle_id)).filter(Boolean));
+  if (primaryVehicleId) {
+    vehicleIds.add(Number(primaryVehicleId));
+  }
+
+  await conn.execute('DELETE FROM incident_vehicles WHERE incident_id = ?', [incidentId]);
+
+  for (const vId of vehicleIds) {
+    const [otherActive] = await conn.query(
+      `SELECT i.id AS incident_id
+       FROM incidents i
+       LEFT JOIN incident_vehicles iv ON iv.incident_id = i.id AND iv.vehicle_id = ?
+       WHERE (iv.vehicle_id IS NOT NULL OR i.vehicle_id = ?)
+         AND i.id != ?
+         AND i.status NOT IN ('Resolved', 'False Alarm')
+       LIMIT 1`,
+      [vId, vId, incidentId]
+    );
+    if (otherActive.length === 0) {
+      await conn.execute(
+        "UPDATE vehicles SET status = 'Available' WHERE id = ? AND status = 'Dispatched'",
+        [vId]
+      );
+    }
+  }
+};
+
 // Helper: Generate Unique Incident Code
 const generateIncidentCode = async () => {
   const date = new Date();
@@ -76,9 +134,14 @@ router.post('/', authRequired, requireRole(['Resident', 'Admin', 'Responder']), 
             deduplicated: true,
             timestamp: new Date().toISOString()
           };
-          io.emit('new-incident', sosPayload);
-          io.emit('sos-panic-alert', sosPayload);
-          io.emit('incident-status-updated', { incidentId: existing.id, status: 'Pending', type: 'SOS Panic' });
+          io.to('role:Admin').to('role:Responder').emit('sos-panic-alert', sosPayload);
+          emitToIncidentScope(io, existing.id, req.user.id, 'incident-status-updated', {
+            incidentId: existing.id,
+            status: 'Pending',
+            type: 'SOS Panic',
+            reporterId: req.user.id,
+            code: existing.code
+          });
         }
 
         return res.status(200).json({
@@ -98,7 +161,14 @@ router.post('/', authRequired, requireRole(['Resident', 'Admin', 'Responder']), 
       console.warn("Failed to stringify details");
     }
 
-    let finalLeadAgency = req.body.lead_agency || null;
+    let finalLeadAgency = null;
+    if (req.body.lead_agency !== undefined && req.body.lead_agency !== null && String(req.body.lead_agency).trim() !== '') {
+      const requestedAgency = String(req.body.lead_agency).trim();
+      if (!ALLOWED_LEAD_AGENCIES.includes(requestedAgency)) {
+        return res.status(400).json({ message: `Invalid lead_agency. Allowed values: ${ALLOWED_LEAD_AGENCIES.join(', ')}.` });
+      }
+      finalLeadAgency = requestedAgency;
+    }
     if (!finalLeadAgency) {
       if (type === 'Fire') finalLeadAgency = 'BFP';
       else if (type === 'Medical') finalLeadAgency = 'RHU';
@@ -176,9 +246,10 @@ router.post('/', authRequired, requireRole(['Resident', 'Admin', 'Responder']), 
         barangay: reporter.barangay || '',
         timestamp: new Date().toISOString()
       };
-      io.emit('new-incident', incidentPayload);
       if (type === 'SOS Panic') {
-        io.emit('sos-panic-alert', incidentPayload);
+        io.to('role:Admin').to('role:Responder').emit('sos-panic-alert', incidentPayload);
+      } else {
+        io.to('role:Admin').to('role:Responder').to(`user:${req.user.id}`).emit('new-incident', incidentPayload);
       }
     }
 
@@ -479,9 +550,9 @@ router.put('/:id/status', authRequired, requireRole(['Admin', 'Responder']), asy
 
       await conn.execute(updateQuery, updateParams);
 
-      // Auto-release assigned emergency vehicle when incident is Resolved or False Alarm
-      if ((status === 'Resolved' || status === 'False Alarm') && incident.vehicle_id) {
-        await conn.execute("UPDATE vehicles SET status = 'Available' WHERE id = ?", [incident.vehicle_id]);
+      // Auto-release all assigned emergency vehicles (primary + backup) when incident is Resolved or False Alarm
+      if (status === 'Resolved' || status === 'False Alarm') {
+        await releaseIncidentVehicles(conn, id, incident.vehicle_id);
       }
 
       // 2. Insert into history
@@ -514,9 +585,12 @@ router.put('/:id/status', authRequired, requireRole(['Admin', 'Responder']), asy
       
       const io = req.app.get('io');
       if (io) {
-        io.emit('incident-status-updated', { incidentId: id, status, reporterId: incident.reporter_id, code: incident.code });
-        // Also emit to the specific incident room for residents tracking it
-        io.to(`incident-${id}`).emit('incident-status-updated', { incidentId: id, status, reporterId: incident.reporter_id, code: incident.code });
+        emitToIncidentScope(io, id, incident.reporter_id, 'incident-status-updated', {
+          incidentId: id,
+          status,
+          reporterId: incident.reporter_id,
+          code: incident.code
+        });
       }
 
       return res.json({ message: `Incident status updated to ${status} successfully.` });
@@ -532,17 +606,25 @@ router.delete('/:id', authRequired, requireRole(['Admin']), async (req, res) => 
   const { id } = req.params;
 
   try {
-    const [incidentRows] = await db.query('SELECT code FROM incidents WHERE id = ?', [id]);
-    const incident = incidentRows[0];
-    if (!incident) {
+    const deletedIncident = await db.transaction(async (conn) => {
+      const [incidentRows] = await conn.query('SELECT code, vehicle_id FROM incidents WHERE id = ?', [id]);
+      const incident = incidentRows[0];
+      if (!incident) {
+        return null;
+      }
+
+      await releaseIncidentVehicles(conn, id, incident.vehicle_id);
+      await conn.execute("DELETE FROM notifications WHERE reference_type = 'incident' AND reference_id = ?", [id]);
+      await conn.execute('DELETE FROM incident_status_history WHERE incident_id = ?', [id]);
+      await conn.execute('DELETE FROM incidents WHERE id = ?', [id]);
+      return incident;
+    });
+
+    if (!deletedIncident) {
       return res.status(404).json({ message: 'Incident not found' });
     }
 
-    await db.execute("DELETE FROM notifications WHERE reference_type = 'incident' AND reference_id = ?", [id]);
-    await db.execute('DELETE FROM incident_status_history WHERE incident_id = ?', [id]);
-    await db.execute('DELETE FROM incidents WHERE id = ?', [id]);
-
-    await db.logAudit(`Incident report deleted permanently: ${incident.code}`, req.user.username, req.ip);
+    await db.logAudit(`Incident report deleted permanently: ${deletedIncident.code}`, req.user.username, req.ip);
     return res.json({ message: 'Incident report deleted successfully.' });
   } catch (error) {
     console.error('Delete incident error:', error);
@@ -555,18 +637,25 @@ router.put('/:id/agency', authRequired, requireRole(['Admin', 'Responder']), asy
   const { id } = req.params;
   const { lead_agency, agency_notes } = req.body;
 
+  if (lead_agency !== undefined && lead_agency !== null && String(lead_agency).trim() !== '') {
+    if (!ALLOWED_LEAD_AGENCIES.includes(String(lead_agency).trim())) {
+      return res.status(400).json({ message: `Invalid lead_agency. Allowed values: ${ALLOWED_LEAD_AGENCIES.join(', ')}.` });
+    }
+  }
+
   try {
-    const [incRows] = await db.query('SELECT code, type, status, lead_agency FROM incidents WHERE id = ?', [id]);
+    const [incRows] = await db.query('SELECT code, type, status, lead_agency, reporter_id FROM incidents WHERE id = ?', [id]);
     const incident = incRows[0];
     if (!incident) {
       return res.status(404).json({ message: 'Incident not found' });
     }
 
-    const targetLead = lead_agency || incident.lead_agency || 'MDRRMO';
+    const normalizedAgency = lead_agency && String(lead_agency).trim() ? String(lead_agency).trim() : null;
+    const targetLead = normalizedAgency || incident.lead_agency || 'MDRRMO';
 
     await db.query(
       'UPDATE incidents SET lead_agency = COALESCE(?, lead_agency), agency_notes = COALESCE(?, agency_notes) WHERE id = ?',
-      [lead_agency || null, agency_notes || null, id]
+      [normalizedAgency, agency_notes || null, id]
     );
 
     const currentStatus = incident.status || 'Pending';
@@ -619,8 +708,12 @@ router.put('/:id/agency', authRequired, requireRole(['Admin', 'Responder']), asy
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('incident-status-updated', { incidentId: id });
-      io.emit('agency-handoff', {
+      emitToIncidentScope(io, id, incident.reporter_id, 'incident-status-updated', {
+        incidentId: id,
+        reporterId: incident.reporter_id,
+        code: incident.code
+      });
+      io.to('role:Admin').to('role:Responder').emit('agency-handoff', {
         incidentId: id,
         code: incident.code,
         type: incident.type,
@@ -675,12 +768,15 @@ router.post('/:id/chat', authRequired, async (req, res) => {
   }
 
   try {
-    const [incRows] = await db.query('SELECT reporter_id FROM incidents WHERE id = ?', [id]);
+    const [incRows] = await db.query('SELECT reporter_id, status FROM incidents WHERE id = ?', [id]);
     if (!incRows[0]) {
       return res.status(404).json({ message: 'Incident not found' });
     }
     if (req.user.role === 'Resident' && incRows[0].reporter_id !== req.user.id) {
       return res.status(403).json({ message: 'Access denied' });
+    }
+    if (incRows[0].status === 'Resolved' || incRows[0].status === 'False Alarm') {
+      return res.status(400).json({ message: `Chat is closed for ${incRows[0].status} incidents.` });
     }
 
     // Save to database
@@ -722,102 +818,205 @@ router.put('/:id/assign', authRequired, requireRole(['Admin']), async (req, res)
   }
 
   try {
-    const [incRows] = await db.query(
-      `SELECT i.id, i.reporter_id, i.responder_id, i.vehicle_id, i.status, i.code, i.type, i.description,
-              i.location_address, i.location_lat, i.location_lng, i.agency_notes,
-              u.full_name AS reporter_name, u.phone AS reporter_phone, u.barangay AS reporter_barangay
-       FROM incidents i
-       LEFT JOIN users u ON i.reporter_id = u.id
-       WHERE i.id = ?`,
-      [id]
-    );
-    const incident = incRows[0];
+    const dispatchResult = await db.transaction(async (conn) => {
+      const [incRows] = await conn.query(
+        `SELECT i.id, i.reporter_id, i.responder_id, i.vehicle_id, i.status, i.code, i.type, i.description,
+                i.location_address, i.location_lat, i.location_lng, i.agency_notes,
+                u.full_name AS reporter_name, u.phone AS reporter_phone, u.barangay AS reporter_barangay
+         FROM incidents i
+         LEFT JOIN users u ON i.reporter_id = u.id
+         WHERE i.id = ?`,
+        [id]
+      );
+      const incident = incRows[0];
 
-    if (!incident) {
-      return res.status(404).json({ message: 'Incident not found.' });
-    }
-
-    const [respRows] = await db.query('SELECT id, full_name, agency_type, push_subscription FROM users WHERE id = ?', [responder_id]);
-    const assignedResponder = respRows[0];
-    const respLabel = assignedResponder
-      ? `${assignedResponder.full_name} (${assignedResponder.agency_type || 'MDRRMO'})`
-      : `Responder #${responder_id}`;
-
-    let assignedVehicle = null;
-    if (vehicle_id) {
-      const [vehRows] = await db.query('SELECT id, name, type, agency FROM vehicles WHERE id = ?', [vehicle_id]);
-      assignedVehicle = vehRows[0] || null;
-      if (assignedVehicle) {
-        await db.query("UPDATE vehicles SET status = 'Dispatched' WHERE id = ?", [assignedVehicle.id]);
+      if (!incident) {
+        return { errorStatus: 404, errorMessage: 'Incident not found.' };
       }
-    }
 
-    const vehicleLabel = assignedVehicle ? ` with ${assignedVehicle.name} (${assignedVehicle.type})` : '';
-    const nextStatus = ['Pending', 'Acknowledged'].includes(incident.status) ? 'Responding' : incident.status;
-    const isBackup = Boolean(incident.responder_id && String(incident.responder_id) !== String(responder_id));
+      if (incident.status === 'Resolved' || incident.status === 'False Alarm') {
+        return { errorStatus: 400, errorMessage: `Cannot dispatch responders to a closed (${incident.status}) incident.` };
+      }
 
-    if (isBackup) {
-      // Additional / Backup Responder Dispatched (e.g. RHU Medical dispatched to support BFP Fire)
-      const coNote = `[Backup Dispatched: ${respLabel}${vehicleLabel}]`;
-      const updatedNotes = incident.agency_notes
-        ? (incident.agency_notes.includes(coNote) ? incident.agency_notes : `${incident.agency_notes} | ${coNote}`)
-        : coNote;
-      const newVehicleId = incident.vehicle_id || (assignedVehicle ? assignedVehicle.id : null);
-      await db.query(
-        'UPDATE incidents SET status = ?, agency_notes = ?, vehicle_id = ? WHERE id = ?',
-        [nextStatus, updatedNotes, newVehicleId, id]
+      const [respRows] = await conn.query(
+        'SELECT id, full_name, role, agency_type, is_active, push_subscription FROM users WHERE id = ?',
+        [responder_id]
       );
-      await db.query(
-        'INSERT INTO incident_status_history (incident_id, status, comment, updated_by) VALUES (?, ?, ?, ?)',
-        [id, nextStatus, `Additional support unit dispatched: ${respLabel}${vehicleLabel}`, req.user.id]
-      );
-    } else {
-      // Primary Responder Dispatched
-      const newVehicleId = assignedVehicle ? assignedVehicle.id : incident.vehicle_id;
-      await db.query(
-        'UPDATE incidents SET responder_id = ?, vehicle_id = ?, status = ? WHERE id = ?',
-        [responder_id, newVehicleId, nextStatus, id]
-      );
-      await db.query(
-        'INSERT INTO incident_status_history (incident_id, status, comment, updated_by) VALUES (?, ?, ?, ?)',
-        [id, nextStatus, `Incident dispatched to ${respLabel}${vehicleLabel}`, req.user.id]
-      );
-    }
+      const assignedResponder = respRows[0];
+      if (!assignedResponder) {
+        return { errorStatus: 404, errorMessage: 'Selected responder not found.' };
+      }
+      if (assignedResponder.role !== 'Responder' || !assignedResponder.is_active) {
+        return { errorStatus: 400, errorMessage: 'Selected user is not an active Responder.' };
+      }
 
-    // Send Database and Web Push Notification to the dispatched responder
-    if (assignedResponder) {
+      const respLabel = `${assignedResponder.full_name} (${assignedResponder.agency_type || 'MDRRMO'})`;
+
+      let assignedVehicle = null;
+      let isAlreadyOnThisIncident = false;
+      if (vehicle_id !== undefined && vehicle_id !== null && String(vehicle_id).trim() !== '') {
+        const [vehRows] = await conn.query('SELECT id, name, type, agency, status FROM vehicles WHERE id = ? FOR UPDATE', [vehicle_id]);
+        assignedVehicle = vehRows[0] || null;
+        if (!assignedVehicle) {
+          return { errorStatus: 404, errorMessage: 'Selected emergency vehicle not found.' };
+        }
+
+        if (assignedVehicle.status === 'Maintenance') {
+          return {
+            errorStatus: 409,
+            errorMessage: `Vehicle "${assignedVehicle.name}" is currently under Maintenance and cannot be dispatched.`
+          };
+        }
+
+        const [alreadyLinked] = await conn.query(
+          'SELECT vehicle_id FROM incident_vehicles WHERE incident_id = ? AND vehicle_id = ?',
+          [id, assignedVehicle.id]
+        );
+        isAlreadyOnThisIncident =
+          alreadyLinked.length > 0 || Number(incident.vehicle_id) === Number(assignedVehicle.id);
+
+        if (assignedVehicle.status !== 'Available' && !isAlreadyOnThisIncident) {
+          return {
+            errorStatus: 409,
+            errorMessage: `Vehicle "${assignedVehicle.name}" is currently ${assignedVehicle.status} and cannot be dispatched.`
+          };
+        }
+      }
+
+      const vehicleLabel = assignedVehicle ? ` with ${assignedVehicle.name} (${assignedVehicle.type})` : '';
+      const nextStatus = ['Pending', 'Acknowledged'].includes(incident.status) ? 'Responding' : incident.status;
+      const isBackup = Boolean(incident.responder_id && String(incident.responder_id) !== String(responder_id));
+
+      if (!isBackup && assignedVehicle && incident.vehicle_id && Number(incident.vehicle_id) !== Number(assignedVehicle.id)) {
+        // Release previous primary vehicle when replaced on the primary assignment
+        const prevVehicleId = Number(incident.vehicle_id);
+        await conn.execute('DELETE FROM incident_vehicles WHERE incident_id = ? AND vehicle_id = ?', [id, prevVehicleId]);
+        const [otherActive] = await conn.query(
+          `SELECT i.id AS incident_id
+           FROM incidents i
+           LEFT JOIN incident_vehicles iv ON iv.incident_id = i.id AND iv.vehicle_id = ?
+           WHERE (iv.vehicle_id IS NOT NULL OR i.vehicle_id = ?)
+             AND i.id != ?
+             AND i.status NOT IN ('Resolved', 'False Alarm')
+           LIMIT 1`,
+          [prevVehicleId, prevVehicleId, id]
+        );
+        if (otherActive.length === 0) {
+          await conn.execute(
+            "UPDATE vehicles SET status = 'Available' WHERE id = ? AND status = 'Dispatched'",
+            [prevVehicleId]
+          );
+        }
+      }
+
+      if (assignedVehicle) {
+        if (isAlreadyOnThisIncident) {
+          await conn.execute("UPDATE vehicles SET status = 'Dispatched' WHERE id = ? AND status != 'Maintenance'", [assignedVehicle.id]);
+        } else {
+          const [vehUpdate] = await conn.execute(
+            "UPDATE vehicles SET status = 'Dispatched' WHERE id = ? AND status = 'Available'",
+            [assignedVehicle.id]
+          );
+          if (!vehUpdate || vehUpdate.affectedRows === 0) {
+            return {
+              errorStatus: 409,
+              errorMessage: `Vehicle "${assignedVehicle.name}" is no longer Available and cannot be dispatched.`
+            };
+          }
+        }
+        await conn.execute(
+          'INSERT IGNORE INTO incident_vehicles (incident_id, vehicle_id) VALUES (?, ?)',
+          [id, assignedVehicle.id]
+        );
+      }
+
+      if (isBackup) {
+        // Additional / Backup Responder Dispatched (e.g. RHU Medical dispatched to support BFP Fire)
+        // Backup vehicles are tracked in incident_vehicles so primary incidents.vehicle_id is not overwritten
+        const coNote = `[Backup Dispatched: ${respLabel}${vehicleLabel}]`;
+        const updatedNotes = incident.agency_notes
+          ? (incident.agency_notes.includes(coNote) ? incident.agency_notes : `${incident.agency_notes} | ${coNote}`)
+          : coNote;
+        await conn.execute(
+          'UPDATE incidents SET status = ?, agency_notes = ? WHERE id = ?',
+          [nextStatus, updatedNotes, id]
+        );
+        await conn.execute(
+          'INSERT INTO incident_status_history (incident_id, status, comment, updated_by) VALUES (?, ?, ?, ?)',
+          [id, nextStatus, `Additional support unit dispatched: ${respLabel}${vehicleLabel}`, req.user.id]
+        );
+      } else {
+        // Primary Responder Dispatched
+        const newVehicleId = assignedVehicle ? assignedVehicle.id : incident.vehicle_id;
+        await conn.execute(
+          'UPDATE incidents SET responder_id = ?, vehicle_id = ?, status = ? WHERE id = ?',
+          [responder_id, newVehicleId, nextStatus, id]
+        );
+        await conn.execute(
+          'INSERT INTO incident_status_history (incident_id, status, comment, updated_by) VALUES (?, ?, ?, ?)',
+          [id, nextStatus, `Incident dispatched to ${respLabel}${vehicleLabel}`, req.user.id]
+        );
+      }
+
       const pushTitle = isBackup ? '🚨 BACKUP DISPATCH ALERT' : '🚨 EMERGENCY DISPATCH ALERT';
       const pushBody = isBackup
         ? `You have been dispatched as BACKUP for Incident ${incident.code}${vehicleLabel}. Respond immediately!`
         : `You have been dispatched to Incident ${incident.code}${vehicleLabel}. Respond immediately!`;
 
-      await db.execute(
+      await conn.execute(
         'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES (?, ?, ?, ?, ?)',
         [responder_id, pushTitle, pushBody, 'incident', id]
       );
 
-      if (assignedResponder.push_subscription) {
-        try {
-          const subscription = JSON.parse(assignedResponder.push_subscription);
-          const payload = JSON.stringify({
-            title: pushTitle,
-            body: pushBody,
-            icon: '/logo.png',
-            url: '/incidents/' + id
-          });
-          await webpush.sendNotification(subscription, payload);
-        } catch (pushErr) {
-          console.error('Failed to send dispatch push notification', responder_id);
-        }
+      return {
+        incident,
+        assignedResponder,
+        assignedVehicle,
+        vehicleLabel,
+        nextStatus,
+        isBackup,
+        pushTitle,
+        pushBody
+      };
+    });
+
+    if (dispatchResult.errorStatus) {
+      return res.status(dispatchResult.errorStatus).json({ message: dispatchResult.errorMessage });
+    }
+
+    const {
+      incident,
+      assignedResponder,
+      assignedVehicle,
+      vehicleLabel,
+      nextStatus,
+      isBackup,
+      pushTitle,
+      pushBody
+    } = dispatchResult;
+
+    // Send Web Push Notification outside transaction
+    if (assignedResponder && assignedResponder.push_subscription) {
+      try {
+        const subscription = JSON.parse(assignedResponder.push_subscription);
+        const payload = JSON.stringify({
+          title: pushTitle,
+          body: pushBody,
+          icon: '/logo.png',
+          url: '/incidents/' + id
+        });
+        await webpush.sendNotification(subscription, payload);
+      } catch (pushErr) {
+        console.error('Failed to send dispatch push notification', responder_id);
       }
     }
     
-    // Emit real-time events via Socket.io with rich payload for Command Center & Responders
+    // Emit room-scoped real-time events via Socket.io
     const io = req.app.get('io');
     if (io) {
       const dispatchPayload = { 
         id, 
-        incidentId: id, 
+        incidentId: id,
         status: nextStatus, 
         responderId: responder_id, 
         reporterId: incident.reporter_id,
@@ -830,15 +1029,15 @@ router.put('/:id/assign', authRequired, requireRole(['Admin']), async (req, res)
         reporterPhone: incident.reporter_phone,
         barangay: incident.reporter_barangay,
         description: isBackup
-          ? `You have been dispatched as BACKUP assistance for Incident #${incident.code}${vehicleLabel}. Respond immediately.`
-          : (incident.description || `You have been dispatched to Incident #${incident.code}${vehicleLabel}. Respond immediately.`),
+          ? `You have been dispatched as BACKUP assistance for Incident ${incident.code}${vehicleLabel}. Respond immediately.`
+          : (incident.description || `You have been dispatched to Incident ${incident.code}${vehicleLabel}. Respond immediately.`),
         isBackup,
         vehicleName: assignedVehicle ? assignedVehicle.name : null,
         vehicleType: assignedVehicle ? assignedVehicle.type : null
       };
 
-      io.emit('responder-dispatched', dispatchPayload);
-      io.emit('incident-status-updated', { 
+      io.to('role:Admin').to('role:Responder').to(`user:${responder_id}`).emit('responder-dispatched', dispatchPayload);
+      emitToIncidentScope(io, id, incident.reporter_id, 'incident-status-updated', { 
         id,
         incidentId: id, 
         status: nextStatus, 
@@ -870,7 +1069,16 @@ router.post('/:id/video', authRequired, requireRole(['Admin', 'Responder', 'Resi
       return res.status(403).json({ message: 'You are not authorized to attach video evidence to this incident' });
     }
 
-    const video_path = req.file ? req.file.path : (req.body.video_url || null);
+    let video_path = null;
+    if (req.file) {
+      video_path = req.file.path;
+    } else if (req.body.video_url) {
+      if (!isValidCloudinaryVideoUrl(req.body.video_url)) {
+        return res.status(400).json({ message: 'Invalid video URL. Only HTTPS Cloudinary URLs (res.cloudinary.com) are allowed.' });
+      }
+      video_path = String(req.body.video_url).trim();
+    }
+
     if (!video_path) {
       return res.status(400).json({ message: 'No video file provided' });
     }
@@ -886,7 +1094,7 @@ router.post('/:id/video', authRequired, requireRole(['Admin', 'Responder', 'Resi
     // Audit log
     await db.logAudit(`Video evidence attached to ${incident.code}`, req.user.username, req.ip);
 
-    // Notify connected clients via Socket.io
+    // Notify connected clients via room-scoped Socket.io
     const io = req.app.get('io');
     if (io) {
       const updateData = {
@@ -895,8 +1103,7 @@ router.post('/:id/video', authRequired, requireRole(['Admin', 'Responder', 'Resi
         video_path,
         updatedBy: req.user.full_name || req.user.username
       };
-      io.emit('incident-video-updated', updateData);
-      io.to(`incident-${id}`).emit('incident-video-updated', updateData);
+      emitToIncidentScope(io, id, incident.reporter_id, 'incident-video-updated', updateData);
     }
 
     return res.json({
@@ -910,3 +1117,9 @@ router.post('/:id/video', authRequired, requireRole(['Admin', 'Responder', 'Resi
 });
 
 module.exports = router;
+
+
+
+
+
+

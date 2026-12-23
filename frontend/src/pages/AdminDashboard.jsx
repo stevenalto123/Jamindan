@@ -1,6 +1,6 @@
 import React, { useState, useEffect, useRef } from 'react';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { 
   Bell, 
@@ -25,40 +25,48 @@ import { Link, useNavigate } from 'react-router-dom';
 import { useLanguage } from '../context/LanguageContext';
 import CommandMap from './CommandMap';
 
+const AREA_OPTIONS = {
+  ALL: 'Municipality of Jamindan (All Barangays)',
+  RIVERBANK: 'Low-lying & Riverbank Barangays (Pangabuan, Jaena Norte, Agambulong, Guintas)',
+  POBLACION: 'Town Center & Poblacion Cluster (Poblacion, Esperanza, Fe, Ganzon)',
+  UPLAND: 'Upland Mountain Slope Barangays (Agbun-od, Jaena Norte, San Jose, Lucero, Linambasan)',
+  EASTERN: 'Eastern Barangays (Milan, Pasol-o, San Vicente, Santo Rosario)'
+};
+
 const NDRRMC_PRESETS = [
   {
     label: '🔴 Red Rainfall / Flood',
     severity: 'extreme',
     title: 'RED RAINFALL WARNING & FLASH FLOOD ADVISORY',
-    area: 'Municipality of Jamindan (Low-lying & Riverbank Barangays)',
+    area: AREA_OPTIONS.RIVERBANK,
     message: 'Torrential rainfall observed due to severe weather disturbance. Severe flooding and river overflow are expected. Residents in low-lying and landslide-prone areas must evacuate immediately to designated evacuation centers or higher ground. Keep hotlines on standby.'
   },
   {
     label: '🌀 Typhoon Signal No. 3',
     severity: 'extreme',
     title: 'TROPICAL CYCLONE WARNING: SIGNAL NO. 3',
-    area: 'Municipality of Jamindan (All Barangays)',
+    area: AREA_OPTIONS.ALL,
     message: 'Destructive typhoon-force winds and heavy torrential rains expected within 18 hours. Secure dwellings, prepare emergency go-bags, and complete pre-emptive evacuation before nightfall. Stay tuned to MDRRMO Jamindan operations.'
   },
   {
     label: '⛰️ Landslide Warning',
     severity: 'extreme',
     title: 'LANDSLIDE ALERT & UPLAND EVACUATION ADVISORY',
-    area: 'Upland Barangays (Agtambi, Jaena Norte, San Jose, Lucero, Linambasan)',
+    area: AREA_OPTIONS.UPLAND,
     message: 'Continuous torrential rains have saturated mountain slopes with critical risk of rain-induced landslides, rockfalls, and road blockages. Residents along mountain slopes must evacuate immediately to safe designated zones.'
   },
   {
     label: '🚨 Evacuation Order',
     severity: 'severe',
     title: 'MANDATORY EVACUATION ORDER',
-    area: 'Barangays Pangabuan, Jaena Norte, Agambulong, Guibuangan',
+    area: AREA_OPTIONS.RIVERBANK,
     message: 'MDRRMO Jamindan orders mandatory pre-emptive evacuation due to critical water level rise and landslide threat. Barangay DRRM committees and rescue vehicles are deployed. Move immediately to municipal evacuation centers.'
   },
   {
     label: '🌧️ Weather Advisory',
     severity: 'advisory',
     title: 'THUNDERSTORM & HEAVY RAIN ADVISORY',
-    area: 'Municipality of Jamindan (All Barangays)',
+    area: AREA_OPTIONS.ALL,
     message: 'Moderate to heavy rainshowers with lightning and strong winds expected over Jamindan. Residents are advised to take precautionary measures against localized flash floods and avoid crossing swollen creeks.'
   }
 ];
@@ -72,9 +80,23 @@ const JAMINDAN_BARANGAYS = [
   'Poblacion', 'San Jose', 'San Juan', 'San Vicente', 'Santo Rosario'
 ].sort();
 
+const PRESET_SELECT_VALUES = new Set([
+  ...Object.values(AREA_OPTIONS),
+  ...JAMINDAN_BARANGAYS.map(b => `Barangay ${b}`)
+]);
+
+const areaMatchesAnyBarangay = (areaText) => {
+  if (!areaText) return false;
+  return JAMINDAN_BARANGAYS.some((b) => {
+    const escaped = b.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
+    return new RegExp(`(^|\\b|\\W)${escaped}(\\b|\\W|$)`, 'i').test(areaText);
+  });
+};
+
 const AdminDashboard = () => {
   const { t } = useLanguage();
   const { user, setUser } = useAuth();
+  const { socket } = useSocket();
   const [data, setData] = useState(null);
   const [safetyData, setSafetyData] = useState({ summary: { safeCount: 0, evacuatedCount: 0, needsHelpCount: 0 }, recentCheckins: [] });
   const [isCheckinActive, setIsCheckinActive] = useState(false);
@@ -117,7 +139,7 @@ const AdminDashboard = () => {
 
   const handleMarkResidentSafe = async (itemOrId) => {
     const targetId = typeof itemOrId === 'object' && itemOrId !== null
-      ? (itemOrId.id || itemOrId.user_id)
+      ? itemOrId.id
       : itemOrId;
 
     if (!targetId) {
@@ -127,11 +149,11 @@ const AdminDashboard = () => {
 
     setUpdatingCheckinId(targetId);
     try {
-      // Optimistically update local safety data so UI updates immediately
+      // Optimistically update local safety data strictly matching check-in record id
       setSafetyData(prev => {
         if (!prev || !prev.recentCheckins) return prev;
         const updatedCheckins = prev.recentCheckins.map(c => {
-          if (c.id === targetId || c.user_id === targetId) {
+          if (c.id === targetId) {
             return { ...c, status: 'Safe' };
           }
           return c;
@@ -163,7 +185,7 @@ const AdminDashboard = () => {
     setBroadcastMessage(preset.message);
     setBroadcastSeverity(preset.severity);
     setBroadcastArea(preset.area);
-    setIsCustomArea(false);
+    setIsCustomArea(!PRESET_SELECT_VALUES.has(preset.area));
   };
 
   const fetchDashboardStats = async () => {
@@ -194,43 +216,51 @@ const AdminDashboard = () => {
   useEffect(() => {
     fetchDashboardStats();
     const interval = setInterval(fetchDashboardStats, 3000);
+    return () => clearInterval(interval);
+  }, []);
 
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socket.on('new-incident', () => {
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleRefreshStats = () => {
       fetchDashboardStats();
-    });
-    socket.on('sos-panic-alert', () => {
-      fetchDashboardStats();
-    });
-    socket.on('incident-status-updated', () => {
-      fetchDashboardStats();
-    });
-    socket.on('safety-checkin-updated', () => {
-      fetchDashboardStats();
-    });
-    socket.on('safety-checkin-mode-changed', (msg) => {
+    };
+    const handleCheckinModeChanged = (msg) => {
       if (msg && typeof msg.active === 'boolean') {
         setIsCheckinActive(msg.active);
       }
       fetchDashboardStats();
-    });
-    socket.on('new-broadcast', (msg) => {
+    };
+    const handleNewBroadcast = (msg) => {
       if (msg) {
         lastClearedAtRef.current = 0;
         setActiveBroadcastData({ active: true, broadcast: msg });
       }
       fetchDashboardStats();
-    });
-    socket.on('broadcast-cancelled', () => {
+    };
+    const handleBroadcastCancelled = () => {
       setActiveBroadcastData({ active: false, broadcast: null });
       fetchDashboardStats();
-    });
+    };
+
+    socket.on('new-incident', handleRefreshStats);
+    socket.on('sos-panic-alert', handleRefreshStats);
+    socket.on('incident-status-updated', handleRefreshStats);
+    socket.on('safety-checkin-updated', handleRefreshStats);
+    socket.on('safety-checkin-mode-changed', handleCheckinModeChanged);
+    socket.on('new-broadcast', handleNewBroadcast);
+    socket.on('broadcast-cancelled', handleBroadcastCancelled);
 
     return () => {
-      clearInterval(interval);
-      socket.disconnect();
+      socket.off('new-incident', handleRefreshStats);
+      socket.off('sos-panic-alert', handleRefreshStats);
+      socket.off('incident-status-updated', handleRefreshStats);
+      socket.off('safety-checkin-updated', handleRefreshStats);
+      socket.off('safety-checkin-mode-changed', handleCheckinModeChanged);
+      socket.off('new-broadcast', handleNewBroadcast);
+      socket.off('broadcast-cancelled', handleBroadcastCancelled);
     };
-  }, []);
+  }, [socket]);
 
   const handleClearBroadcast = async () => {
     if (!window.confirm('Are you sure you want to stand down and cancel the active emergency broadcast across all resident devices?')) {
@@ -407,7 +437,7 @@ const AdminDashboard = () => {
       {/* Active NDRRMC Emergency Broadcast Banner for Command Center */}
       {user?.role === 'Admin' && activeBroadcastData?.active && activeBroadcastData.broadcast && (
         <div style={{
-          backgroundColor: activeBroadcastData.broadcast.severity === 'extreme' ? '#fef2f2' : (activeBroadcastData.broadcast.severity === 'severe' ? '#fff7ed' : '#eff6ff'),
+          backgroundColor: activeBroadcastData.broadcast.severity === 'extreme' ? 'rgba(220, 38, 38, 0.12)' : (activeBroadcastData.broadcast.severity === 'severe' ? 'rgba(234, 88, 12, 0.12)' : 'rgba(37, 99, 235, 0.12)'),
           border: `2px solid ${activeBroadcastData.broadcast.severity === 'extreme' ? '#dc2626' : (activeBroadcastData.broadcast.severity === 'severe' ? '#ea580c' : '#2563eb')}`,
           borderRadius: '20px',
           padding: '18px 24px',
@@ -439,10 +469,10 @@ const AdminDashboard = () => {
                 <span style={{ display: 'inline-block', width: '8px', height: '8px', borderRadius: '50%', backgroundColor: '#dc2626', animation: 'pulse 1.2s infinite' }}></span>
                 Active Broadcast in Progress ({activeBroadcastData.broadcast.severity?.toUpperCase() || 'EXTREME'})
               </div>
-              <div style={{ fontSize: '16px', fontWeight: '800', color: '#0f172a', margin: '2px 0' }}>
+              <div style={{ fontSize: '16px', fontWeight: '800', color: 'var(--text-main)', margin: '2px 0' }}>
                 {activeBroadcastData.broadcast.title}
               </div>
-              <div style={{ fontSize: '13px', color: '#475569', fontWeight: '500' }}>
+              <div style={{ fontSize: '13px', color: 'var(--text-light)', fontWeight: '500' }}>
                 📍 {activeBroadcastData.broadcast.target_area || 'Municipality of Jamindan'} • {activeBroadcastData.broadcast.message}
               </div>
             </div>
@@ -683,7 +713,7 @@ const AdminDashboard = () => {
             onMouseOver={e => e.currentTarget.style.transform = 'translateY(-2px)'}
             onMouseOut={e => e.currentTarget.style.transform = 'translateY(0)'}
           >
-            <div style={{ background: '#eff6ff', padding: '10px', borderRadius: '10px' }}><Truck size={20} color="#3b82f6" /></div>
+            <div style={{ background: 'rgba(59, 130, 246, 0.14)', padding: '10px', borderRadius: '10px' }}><Truck size={20} color="#3b82f6" /></div>
             {t('fleetManagement')}
           </button>
           
@@ -708,7 +738,7 @@ const AdminDashboard = () => {
             onMouseOver={e => e.currentTarget.style.transform = 'translateY(-2px)'}
             onMouseOut={e => e.currentTarget.style.transform = 'translateY(0)'}
           >
-            <div style={{ background: '#fef2f2', padding: '10px', borderRadius: '10px' }}><BarChart3 size={20} color="#ef4444" /></div>
+            <div style={{ background: 'rgba(239, 68, 68, 0.14)', padding: '10px', borderRadius: '10px' }}><BarChart3 size={20} color="#ef4444" /></div>
             {t('incidentAnalytics')}
           </button>
           
@@ -733,7 +763,7 @@ const AdminDashboard = () => {
             onMouseOver={e => e.currentTarget.style.transform = 'translateY(-2px)'}
             onMouseOut={e => e.currentTarget.style.transform = 'translateY(0)'}
           >
-            <div style={{ background: '#fef3c7', padding: '10px', borderRadius: '10px' }}><Radio size={20} color="#d97706" /></div>
+            <div style={{ background: 'rgba(217, 119, 6, 0.14)', padding: '10px', borderRadius: '10px' }}><Radio size={20} color="#d97706" /></div>
             {t('massBroadcast')}
           </button>
         </div>
@@ -749,9 +779,9 @@ const AdminDashboard = () => {
               width: '100%',
               padding: '20px',
               borderRadius: '16px',
-              border: 'none',
-              background: user.is_on_duty === 1 ? 'linear-gradient(135deg, #22c55e 0%, #15803d 100%)' : '#e2e8f0',
-              color: user.is_on_duty === 1 ? 'white' : '#64748b',
+              border: user.is_on_duty === 1 ? 'none' : '1px solid var(--border-color)',
+              background: user.is_on_duty === 1 ? 'linear-gradient(135deg, #22c55e 0%, #15803d 100%)' : 'var(--card-alt)',
+              color: user.is_on_duty === 1 ? 'white' : 'var(--text-main)',
               fontSize: '18px',
               fontWeight: '800',
               display: 'flex',
@@ -787,9 +817,9 @@ const AdminDashboard = () => {
                   fontWeight: '700',
                   padding: '3px 10px',
                   borderRadius: '999px',
-                  backgroundColor: isCheckinActive ? '#dcfce7' : '#f1f5f9',
-                  color: isCheckinActive ? '#15803d' : '#64748b',
-                  border: isCheckinActive ? '1px solid #86efac' : '1px solid #cbd5e1',
+                  backgroundColor: isCheckinActive ? 'rgba(22, 163, 74, 0.15)' : 'var(--card-alt)',
+                  color: isCheckinActive ? '#16a34a' : 'var(--text-light)',
+                  border: isCheckinActive ? '1px solid rgba(22, 163, 74, 0.4)' : '1px solid var(--border-color)',
                   display: 'inline-flex',
                   alignItems: 'center',
                   gap: '6px'
@@ -799,7 +829,7 @@ const AdminDashboard = () => {
                     height: '7px',
                     borderRadius: '50%',
                     backgroundColor: isCheckinActive ? '#16a34a' : '#94a3b8',
-                    boxShadow: isCheckinActive ? '0 0 8px rgba(220, 38, 38, 0.6)' : 'none'
+                    boxShadow: isCheckinActive ? '0 0 8px rgba(22, 163, 74, 0.6)' : 'none'
                   }} />
                   {isCheckinActive ? t('checkinStatusActive') : t('checkinStatusInactive')}
                 </span>
@@ -978,7 +1008,7 @@ const AdminDashboard = () => {
                           {isNeedsHelp && (
                             <button
                               type="button"
-                              disabled={updatingCheckinId === item.id || updatingCheckinId === item.user_id}
+                              disabled={updatingCheckinId === item.id}
                               onClick={() => handleMarkResidentSafe(item)}
                               title="Mark as Assisted / Safe"
                               style={{
@@ -989,13 +1019,13 @@ const AdminDashboard = () => {
                                 padding: '3px 8px',
                                 fontSize: '10px',
                                 fontWeight: '700',
-                                cursor: (updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? 'not-allowed' : 'pointer',
-                                opacity: (updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? 0.6 : 1,
+                                cursor: updatingCheckinId === item.id ? 'not-allowed' : 'pointer',
+                                opacity: updatingCheckinId === item.id ? 0.6 : 1,
                                 whiteSpace: 'nowrap',
                                 flexShrink: 0
                               }}
                             >
-                              {(updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? '⏳ Saving...' : '✓ Assisted'}
+                              {updatingCheckinId === item.id ? '⏳ Saving...' : '✓ Assisted'}
                             </button>
                           )}
                         </div>
@@ -1017,32 +1047,37 @@ const AdminDashboard = () => {
           </div>
           
           <div style={{ display: 'flex', flexDirection: 'column', gap: '12px' }}>
-            {data?.recentIncidents?.filter(inc => inc.status !== 'Resolved').length > 0 ? (
-              data.recentIncidents.filter(inc => inc.status !== 'Resolved').map(inc => (
-                <button
-                  key={inc.id}
-                  onClick={() => navigate('/incidents/' + inc.id)}
-                  style={{ width: '100%', padding: '16px', borderRadius: '16px', border: '1px solid #cbd5e1', background: 'linear-gradient(to bottom, #f8fafc, #f1f5f9)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', transition: 'all 0.2s ease', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }}
-                >
-                  <div style={{ textAlign: 'left', flex: 1 }}>
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
-                      <span style={{ fontSize: '12px', fontWeight: '800', backgroundColor: '#ef4444', color: 'white', padding: '2px 8px', borderRadius: '12px' }}>{inc.type}</span>
-                      <span style={{ fontSize: '12px', fontWeight: '800', color: '#3b82f6' }}>{inc.code}</span>
+            {(() => {
+              const liveEmergencies = (data?.recentIncidents || []).filter(
+                inc => inc.status !== 'Resolved' && inc.status !== 'False Alarm'
+              );
+              return liveEmergencies.length > 0 ? (
+                liveEmergencies.map(inc => (
+                  <button
+                    key={inc.id}
+                    onClick={() => navigate('/incidents/' + inc.id)}
+                    style={{ width: '100%', padding: '16px', borderRadius: '16px', border: '1px solid var(--border-color)', background: 'var(--card-alt)', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'space-between', transition: 'all 0.2s ease', boxShadow: '0 2px 4px rgba(0,0,0,0.05)' }}
+                  >
+                    <div style={{ textAlign: 'left', flex: 1 }}>
+                      <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '4px' }}>
+                        <span style={{ fontSize: '12px', fontWeight: '800', backgroundColor: '#ef4444', color: 'white', padding: '2px 8px', borderRadius: '12px' }}>{inc.type}</span>
+                        <span style={{ fontSize: '12px', fontWeight: '800', color: '#3b82f6' }}>{inc.code}</span>
+                      </div>
+                      <div style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)', marginBottom: '2px' }}>{inc.location_address || t('gpsLocation')}</div>
+                      <div style={{ fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>{inc.status} • {new Date(inc.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
                     </div>
-                    <div style={{ fontSize: '15px', fontWeight: '700', color: '#0f172a', marginBottom: '2px' }}>{inc.location_address || t('gpsLocation')}</div>
-                    <div style={{ fontSize: '12px', color: '#64748b', fontWeight: '600' }}>{inc.status} • {new Date(inc.created_at).toLocaleTimeString([], {hour: '2-digit', minute:'2-digit'})}</div>
-                  </div>
-                  <div style={{ padding: '10px', background: 'white', borderRadius: '50%', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
-                    <MapPin size={20} color="#3b82f6" />
-                  </div>
-                </button>
-              ))
-            ) : (
-              <div style={{ textAlign: 'center', padding: '32px 0', color: '#64748b', fontSize: '15px', fontWeight: '600', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
-                <ShieldAlert size={32} color="#cbd5e1" style={{ marginBottom: '8px' }} />
-                <div>No active emergencies right now.</div>
-              </div>
-            )}
+                    <div style={{ padding: '10px', background: 'var(--card-bg)', borderRadius: '50%', border: '1px solid var(--border-color)', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
+                      <MapPin size={20} color="#3b82f6" />
+                    </div>
+                  </button>
+                ))
+              ) : (
+                <div style={{ textAlign: 'center', padding: '32px 0', color: 'var(--text-muted)', fontSize: '15px', fontWeight: '600', display: 'flex', flexDirection: 'column', alignItems: 'center' }}>
+                  <ShieldAlert size={32} color="var(--text-muted)" style={{ marginBottom: '8px' }} />
+                  <div>No active emergencies right now.</div>
+                </div>
+              );
+            })()}
           </div>
         </div>
       )}
@@ -1050,7 +1085,7 @@ const AdminDashboard = () => {
       {/* Premium NDRRMC Emergency Broadcast Modal */}
       {showBroadcastModal && (
         <div style={{ position: 'fixed', top: 0, left: 0, right: 0, bottom: 0, backgroundColor: 'rgba(15, 23, 42, 0.88)', backdropFilter: 'blur(10px)', zIndex: 9999, display: 'flex', alignItems: 'center', justifyContent: 'center', padding: '16px' }}>
-          <div style={{ background: 'var(--card-bg)', width: '100%', maxWidth: '520px', maxHeight: '90vh', overflowY: 'auto', padding: '28px', borderRadius: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.3)', border: '1px solid rgba(255,255,255,0.1)' }}>
+          <div style={{ background: 'var(--card-bg)', width: '100%', maxWidth: '520px', maxHeight: '90dvh', overflowY: 'auto', padding: '28px', borderRadius: '24px', boxShadow: '0 24px 60px rgba(0,0,0,0.3)', border: '1px solid var(--border-color)' }}>
             
             <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start', marginBottom: '20px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px' }}>
@@ -1071,7 +1106,7 @@ const AdminDashboard = () => {
               </div>
               <button 
                 onClick={() => setShowBroadcastModal(false)} 
-                style={{ background: '#f1f5f9', border: 'none', width: '32px', height: '32px', borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-main)' }}
+                style={{ background: 'var(--card-alt)', border: '1px solid var(--border-color)', width: '32px', height: '32px', borderRadius: '50%', cursor: 'pointer', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--text-main)' }}
               >
                 <X size={16} />
               </button>
@@ -1138,7 +1173,7 @@ const AdminDashboard = () => {
                       padding: '6px 12px',
                       borderRadius: '16px',
                       border: '1px solid var(--border-color)',
-                      background: 'rgba(0,0,0,0.03)',
+                      background: 'var(--card-alt)',
                       fontSize: '11px',
                       fontWeight: '700',
                       color: 'var(--text-main)',
@@ -1279,22 +1314,22 @@ const AdminDashboard = () => {
                     }}
                   >
                     <optgroup label="📍 General / Municipal-wide">
-                      <option value="Municipality of Jamindan (All Barangays)">Municipality of Jamindan (All Barangays)</option>
+                      <option value={AREA_OPTIONS.ALL}>{AREA_OPTIONS.ALL}</option>
                     </optgroup>
                     <optgroup label="🌊 Riverbank & Flood-Prone Clusters">
-                      <option value="Low-lying & Riverbank Barangays (Pangabuan, Jaena Norte, Agambulong, Guibuangan)">
-                        Low-lying & Riverbank Barangays (Pangabuan, Jaena Norte, Agambulong, Guibuangan)
+                      <option value={AREA_OPTIONS.RIVERBANK}>
+                        {AREA_OPTIONS.RIVERBANK}
                       </option>
-                      <option value="Town Center & Poblacion Cluster (Poblacion, Esperanza, Fe, Ganzon)">
-                        Town Center & Poblacion Cluster (Poblacion, Esperanza, Fe, Ganzon)
+                      <option value={AREA_OPTIONS.POBLACION}>
+                        {AREA_OPTIONS.POBLACION}
                       </option>
                     </optgroup>
                     <optgroup label="⛰️ Upland & Mountain Landslide Clusters">
-                      <option value="Upland Mountain Slope Barangays (Agtambi, Jaena Norte, San Jose, Lucero, Linambasan)">
-                        Upland Mountain Slope Barangays (Agtambi, Jaena Norte, San Jose, Lucero, Linambasan)
+                      <option value={AREA_OPTIONS.UPLAND}>
+                        {AREA_OPTIONS.UPLAND}
                       </option>
-                      <option value="Eastern Barangays (Milan, Pasol-o, San Vicente, Santo Rosario)">
-                        Eastern Barangays (Milan, Pasol-o, San Vicente, Santo Rosario)
+                      <option value={AREA_OPTIONS.EASTERN}>
+                        {AREA_OPTIONS.EASTERN}
                       </option>
                     </optgroup>
                     <optgroup label="🏘️ All 30 Individual Barangays">
@@ -1333,27 +1368,35 @@ const AdminDashboard = () => {
                 )}
 
                 {/* Target Audience Delivery Badge */}
-                <div style={{
-                  marginTop: '8px',
-                  padding: '9px 12px',
-                  borderRadius: '10px',
-                  backgroundColor: broadcastArea.toLowerCase().includes('all barangays') ? '#f0fdf4' : '#eff6ff',
-                  border: `1px solid ${broadcastArea.toLowerCase().includes('all barangays') ? '#bbf7d0' : '#bfdbfe'}`,
-                  fontSize: '11px',
-                  color: broadcastArea.toLowerCase().includes('all barangays') ? '#166534' : '#1e40af',
-                  display: 'flex',
-                  alignItems: 'center',
-                  gap: '6px',
-                  fontWeight: '600'
-                }}>
-                  <span>{broadcastArea.toLowerCase().includes('all barangays') ? '📢' : '🎯'}</span>
-                  <span>
-                    {broadcastArea.toLowerCase().includes('all barangays')
-                      ? 'Municipal-wide: All residents, responders, and admins across Jamindan will receive this alert.'
-                      : `Targeted Delivery: Only residents registered in ${broadcastArea} (plus all on-duty Responders & Admins) will receive this alert.`
-                    }
-                  </span>
-                </div>
+                {(() => {
+                  const isMunicipalWide =
+                    !broadcastArea ||
+                    broadcastArea.toLowerCase().includes('all barangays') ||
+                    !areaMatchesAnyBarangay(broadcastArea);
+                  return (
+                    <div style={{
+                      marginTop: '8px',
+                      padding: '9px 12px',
+                      borderRadius: '10px',
+                      backgroundColor: isMunicipalWide ? 'rgba(22, 163, 74, 0.1)' : 'rgba(37, 99, 235, 0.1)',
+                      border: `1px solid ${isMunicipalWide ? 'rgba(22, 163, 74, 0.35)' : 'rgba(37, 99, 235, 0.35)'}`,
+                      fontSize: '11px',
+                      color: 'var(--text-main)',
+                      display: 'flex',
+                      alignItems: 'center',
+                      gap: '6px',
+                      fontWeight: '600'
+                    }}>
+                      <span>{isMunicipalWide ? '📢' : '🎯'}</span>
+                      <span>
+                        {isMunicipalWide
+                          ? 'Municipal-wide: All residents, responders, and admins across Jamindan will receive this alert.'
+                          : `Targeted Delivery: Only residents registered in ${broadcastArea} (plus all on-duty Responders & Admins) will receive this alert.`
+                        }
+                      </span>
+                    </div>
+                  );
+                })()}
               </div>
 
               {/* Alert Title */}
@@ -1393,18 +1436,18 @@ const AdminDashboard = () => {
                   padding: '14px', 
                   borderRadius: '14px', 
                   border: `1px solid ${broadcastSeverity === 'extreme' ? '#f87171' : (broadcastSeverity === 'severe' ? '#fb923c' : '#60a5fa')}`,
-                  backgroundColor: broadcastSeverity === 'extreme' ? '#fef2f2' : (broadcastSeverity === 'severe' ? '#fff7ed' : '#eff6ff') 
+                  backgroundColor: broadcastSeverity === 'extreme' ? 'rgba(220, 38, 38, 0.10)' : (broadcastSeverity === 'severe' ? 'rgba(234, 88, 12, 0.10)' : 'rgba(37, 99, 235, 0.10)') 
                 }}>
                   <div style={{ fontSize: '11px', fontWeight: '900', color: broadcastSeverity === 'extreme' ? '#dc2626' : (broadcastSeverity === 'severe' ? '#ea580c' : '#2563eb'), textTransform: 'uppercase', marginBottom: '4px' }}>
                     📱 Resident Device Preview:
                   </div>
-                  <div style={{ fontWeight: '800', fontSize: '13px', color: '#0f172a' }}>
+                  <div style={{ fontWeight: '800', fontSize: '13px', color: 'var(--text-main)' }}>
                     {broadcastTitle || 'Alert Title'}
                   </div>
-                  <div style={{ fontSize: '11px', color: '#475569', marginTop: '2px' }}>
+                  <div style={{ fontSize: '11px', color: 'var(--text-light)', marginTop: '2px' }}>
                     📍 <strong>{broadcastArea}</strong>
                   </div>
-                  <div style={{ fontSize: '12px', color: '#334155', marginTop: '4px', lineHeight: '1.4' }}>
+                  <div style={{ fontSize: '12px', color: 'var(--text-main)', marginTop: '4px', lineHeight: '1.4' }}>
                     {broadcastMessage || 'Message content...'}
                   </div>
                 </div>
@@ -1420,7 +1463,7 @@ const AdminDashboard = () => {
                   marginBottom: '14px',
                   borderRadius: '12px',
                   border: `1.5px dashed ${broadcastSeverity === 'extreme' ? '#dc2626' : (broadcastSeverity === 'severe' ? '#ea580c' : '#2563eb')}`,
-                  backgroundColor: testingSiren ? '#f1f5f9' : (broadcastSeverity === 'extreme' ? '#fff5f5' : (broadcastSeverity === 'severe' ? '#fff7ed' : '#eff6ff')),
+                  backgroundColor: testingSiren ? 'var(--card-alt)' : (broadcastSeverity === 'extreme' ? 'rgba(220, 38, 38, 0.1)' : (broadcastSeverity === 'severe' ? 'rgba(234, 88, 12, 0.1)' : 'rgba(37, 99, 235, 0.1)')),
                   color: broadcastSeverity === 'extreme' ? '#dc2626' : (broadcastSeverity === 'severe' ? '#ea580c' : '#2563eb'),
                   fontWeight: '800',
                   fontSize: '12px',
@@ -1443,7 +1486,7 @@ const AdminDashboard = () => {
               </button>
               
               <div style={{ display: 'flex', gap: '12px' }}>
-                <button type="button" style={{ flex: 1, padding: '14px', borderRadius: '12px', background: '#f1f5f9', border: 'none', color: 'var(--text-main)', fontWeight: '700', fontSize: '14px', cursor: 'pointer' }} onClick={() => setShowBroadcastModal(false)}>
+                <button type="button" style={{ flex: 1, padding: '14px', borderRadius: '12px', background: 'var(--card-alt)', border: '1px solid var(--border-color)', color: 'var(--text-main)', fontWeight: '700', fontSize: '14px', cursor: 'pointer' }} onClick={() => setShowBroadcastModal(false)}>
                   Cancel
                 </button>
                 <button 
@@ -1638,7 +1681,7 @@ const AdminDashboard = () => {
                         {isNeedsHelp && (
                           <button
                             type="button"
-                            disabled={updatingCheckinId === item.id || updatingCheckinId === item.user_id}
+                            disabled={updatingCheckinId === item.id}
                             onClick={() => handleMarkResidentSafe(item)}
                             style={{
                               backgroundColor: '#059669',
@@ -1648,12 +1691,12 @@ const AdminDashboard = () => {
                               padding: '5px 10px',
                               fontSize: '11px',
                               fontWeight: '700',
-                              cursor: (updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? 'not-allowed' : 'pointer',
-                              opacity: (updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? 0.6 : 1,
+                              cursor: updatingCheckinId === item.id ? 'not-allowed' : 'pointer',
+                              opacity: updatingCheckinId === item.id ? 0.6 : 1,
                               whiteSpace: 'nowrap'
                             }}
                           >
-                            {(updatingCheckinId === item.id || updatingCheckinId === item.user_id) ? '⏳ Saving...' : '✓ Mark Assisted'}
+                            {updatingCheckinId === item.id ? '⏳ Saving...' : '✓ Mark Assisted'}
                           </button>
                         )}
                       </div>

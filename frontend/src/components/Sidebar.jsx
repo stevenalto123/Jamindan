@@ -17,6 +17,7 @@ import {
   History,
   FileBarChart,
   Map,
+  MapPin,
   PhoneCall,
   UserCheck,
   HeartPulse
@@ -77,11 +78,12 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
         </div>
       </div>
 
-      <nav className="sidebar-menu">
+      <nav className="sidebar-menu" aria-label="Main Navigation">
+        <ul style={{ listStyle: 'none', padding: 0, margin: 0 }}>
         {/* Resident Sidebar Items */}
         {isResident && (
           <>
-            <div className="sidebar-section-header">{t('mainMenu')}</div>
+            <li className="sidebar-section-header" role="presentation">{t('mainMenu')}</li>
             <li className="sidebar-item">
               <NavLink to="/dashboard" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                 <LayoutDashboard size={18} />
@@ -107,7 +109,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
                </NavLink>
              </li>
 
-             <div className="sidebar-section-header">{t('resourcesTitle')}</div>
+             <li className="sidebar-section-header" role="presentation">{t('resourcesTitle')}</li>
              <li className="sidebar-item">
                <NavLink to="/evacuation" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                  <Map size={18} />
@@ -133,12 +135,18 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
               </NavLink>
             </li>
 
-            <div className="sidebar-section-header">{t('accountTitle')}</div>
+            <li className="sidebar-section-header" role="presentation">{t('accountTitle')}</li>
             <li className="sidebar-item">
               <NavLink to="/notifications" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                 <Bell size={18} />
                 <span>{t('notifications')}</span>
                 {unreadCount > 0 && <span className="notif-badge-sidebar">{unreadCount}</span>}
+              </NavLink>
+            </li>
+            <li className="sidebar-item">
+              <NavLink to="/settings" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
+                <Settings size={18} />
+                <span>{t('settingsTitle') || 'Settings'}</span>
               </NavLink>
             </li>
           </>
@@ -147,7 +155,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
         {/* Admin / Responder Sidebar Items */}
         {(isAdmin || isResponder) && (
           <>
-            <div className="sidebar-section-header">{t('operationsTitle')}</div>
+            <li className="sidebar-section-header" role="presentation">{t('operationsTitle')}</li>
             <li className="sidebar-item">
               <NavLink to="/admin" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                 <LayoutDashboard size={18} />
@@ -161,7 +169,13 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
                </NavLink>
              </li>
 
-             <div className="sidebar-section-header">{t('commandCenterTitle')}</div>
+             <li className="sidebar-section-header" role="presentation">{t('commandCenterTitle')}</li>
+             <li className="sidebar-item">
+               <NavLink to="/command-map" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
+                 <MapPin size={18} />
+                 <span>{t('liveCommandMap') || 'Command Map'}</span>
+               </NavLink>
+             </li>
              <li className="sidebar-item">
                <NavLink to="/evacuation" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                  <Map size={18} />
@@ -191,7 +205,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
 
         {isAdmin && (
           <>
-            <div className="sidebar-section-header">{t('administrationTitle')}</div>
+            <li className="sidebar-section-header" role="presentation">{t('administrationTitle')}</li>
             <li className="sidebar-item">
               <NavLink to="/verifications" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                 <UserCheck size={18} />
@@ -215,7 +229,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
 
         {(isAdmin || isResponder) && (
           <>
-            <div className="sidebar-section-header">{t('accountTitle')}</div>
+            <li className="sidebar-section-header" role="presentation">{t('accountTitle')}</li>
             <li className="sidebar-item">
               <NavLink to="/notifications" className={({ isActive }) => `sidebar-link ${isActive ? 'active' : ''}`} onClick={handleLinkClick}>
                 <Bell size={18} />
@@ -246,6 +260,7 @@ const Sidebar = ({ isOpen, toggleSidebar }) => {
             <span>{t('logout')}</span>
           </button>
         </li>
+        </ul>
       </nav>
     </aside>
   );

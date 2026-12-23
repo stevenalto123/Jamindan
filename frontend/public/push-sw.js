@@ -18,11 +18,14 @@ self.addEventListener('push', function(event) {
         4000, 800, 4000, 800, 4000, 800, 4000, 800, 4000, 800
       ];
 
+      const alertTag = data.tag
+        || (data.id ? `jamindan-alert-${data.id}` : `jamindan-alert-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`);
+
       const options = {
         body: bBody,
-        icon: data.icon || '/logo.png',
-        badge: '/logo.png',
-        tag: 'jamindan-emergency-alert',
+        icon: data.icon || '/icon-192.png',
+        badge: '/icon-192.png',
+        tag: alertTag,
         channelId: 'emergency_alert_channel',
         channel_id: 'emergency_alert_channel',
         renotify: true,
@@ -50,9 +53,9 @@ self.addEventListener('push', function(event) {
       event.waitUntil(
         self.registration.showNotification('🚨 EMERGENCY ALERT: EXTREME', {
           body: rawText,
-          icon: '/logo.png',
-          badge: '/logo.png',
-          tag: 'jamindan-emergency-alert',
+          icon: '/icon-192.png',
+          badge: '/icon-192.png',
+          tag: `jamindan-alert-${Date.now()}`,
           channelId: 'emergency_alert_channel',
           channel_id: 'emergency_alert_channel',
           renotify: true,

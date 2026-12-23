@@ -105,8 +105,7 @@ const SosPanicButton = () => {
     }
   };
 
-  const startHold = async (e) => {
-    if (e.cancelable) e.preventDefault();
+  const startHold = () => {
     if (loading || isHoldingRef.current) return;
 
     isHoldingRef.current = true;
@@ -164,25 +163,34 @@ const SosPanicButton = () => {
     setLoading(true);
     await triggerVibrate(1000); 
 
-    try {
-      const fallbackToIP = () => {
-        if (!navigator.onLine) {
-          // If offline, do not stall on remote IP geocoding
-          sendSosRequest(null, null);
-          return;
-        }
-        axios.get('https://ipinfo.io/json')
-          .then(res => {
-            if (res.data && res.data.loc) {
-              const [lat, lng] = res.data.loc.split(',').map(Number);
+    const fallbackToIP = () => {
+      if (!navigator.onLine) {
+        // If offline, do not stall on remote IP geocoding
+        sendSosRequest(null, null);
+        return;
+      }
+      const controller = new AbortController();
+      const timeoutId = setTimeout(() => controller.abort(), 3000);
+      fetch('https://ipinfo.io/json', { signal: controller.signal })
+        .then(res => (res.ok ? res.json() : null))
+        .then(data => {
+          clearTimeout(timeoutId);
+          if (data && data.loc) {
+            const [lat, lng] = data.loc.split(',').map(Number);
+            if (Number.isFinite(lat) && Number.isFinite(lng)) {
               sendSosRequest(lat, lng);
-            } else {
-              sendSosRequest(null, null);
+              return;
             }
-          })
-          .catch(() => sendSosRequest(null, null));
-      };
+          }
+          sendSosRequest(null, null);
+        })
+        .catch(() => {
+          clearTimeout(timeoutId);
+          sendSosRequest(null, null);
+        });
+    };
 
+    try {
       // Direct Satellite GPS lock works 100% offline without cellular data
       if (window.Capacitor) {
         const position = await Geolocation.getCurrentPosition({
@@ -201,20 +209,7 @@ const SosPanicButton = () => {
       }
     } catch (err) {
       // Fallback in case Capacitor or Geolocation hardware times out
-      if (!navigator.onLine) {
-        sendSosRequest(null, null);
-      } else {
-        axios.get('https://ipinfo.io/json')
-          .then(res => {
-            if (res.data && res.data.loc) {
-              const [lat, lng] = res.data.loc.split(',').map(Number);
-              sendSosRequest(lat, lng);
-            } else {
-              sendSosRequest(null, null);
-            }
-          })
-          .catch(() => sendSosRequest(null, null));
-      }
+      fallbackToIP();
     }
   };
 
@@ -223,8 +218,8 @@ const SosPanicButton = () => {
     let message = 'SOS EMERGENCY! I need help immediately.';
     const actualLat = lat ?? queuedSos?.location_lat;
     const actualLng = lng ?? queuedSos?.location_lng;
-    if (actualLat && actualLng) {
-      message += ` My GPS Location: https://maps.google.com/?q=${actualLat},${actualLng}`;
+    if (actualLat != null && actualLng != null && Number.isFinite(Number(actualLat)) && Number.isFinite(Number(actualLng))) {
+      message += ` My GPS Location: https://maps.google.com/?q=${Number(actualLat)},${Number(actualLng)}`;
     }
     
     // Check OS for proper SMS URI formatting
@@ -353,9 +348,10 @@ const SosPanicButton = () => {
           }}>
             <div>
               <strong>Satellite GPS: </strong>
-              {queuedSos.location_lat && queuedSos.location_lng ? (
+              {queuedSos.location_lat != null && queuedSos.location_lng != null &&
+                Number.isFinite(Number(queuedSos.location_lat)) && Number.isFinite(Number(queuedSos.location_lng)) ? (
                 <span style={{ color: '#27ae60', fontWeight: '700' }}>
-                  {queuedSos.location_lat.toFixed(5)}, {queuedSos.location_lng.toFixed(5)} (Satellite locked)
+                  {Number(queuedSos.location_lat).toFixed(5)}, {Number(queuedSos.location_lng).toFixed(5)} (Satellite locked)
                 </span>
               ) : (
                 <span style={{ color: '#e67e22' }}>GPS coordinates not locked</span>
@@ -446,9 +442,12 @@ const SosPanicButton = () => {
             display: 'flex',
             alignItems: 'center',
             justifyContent: 'center',
+            touchAction: 'none',
+            WebkitTouchCallout: 'none',
             userSelect: 'none',
             WebkitUserSelect: 'none'
           }}
+          onContextMenu={(e) => e.preventDefault()}
           onMouseDown={startHold}
           onMouseUp={endHold}
           onMouseLeave={endHold}

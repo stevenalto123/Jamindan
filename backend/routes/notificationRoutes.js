@@ -9,7 +9,7 @@ router.get('/active-broadcast', async (req, res) => {
   try {
     const [rows] = await db.query(`
       SELECT id, title, message, reference_type, created_at FROM notifications 
-      WHERE reference_type LIKE 'broadcast:%' 
+      WHERE (reference_type LIKE 'broadcast:%' OR reference_type = 'evacuation')
       AND created_at >= NOW() - INTERVAL 4 HOUR
       ORDER BY id DESC 
       LIMIT 1
@@ -18,8 +18,8 @@ router.get('/active-broadcast', async (req, res) => {
     if (rows && rows.length > 0) {
       const b = rows[0];
       const parts = (b.reference_type || '').split(':');
-      const severity = parts[1] || 'extreme';
-      const broadcastKey = parts[2] || String(b.id);
+      const severity = b.reference_type === 'evacuation' ? 'severe' : (parts[1] || 'extreme');
+      const broadcastKey = b.reference_type === 'evacuation' ? `evac_${b.id}` : (parts[2] || String(b.id));
 
       let target_area = 'Municipality of Jamindan (All Barangays)';
       let cleanMessage = b.message;
@@ -122,7 +122,7 @@ const JAMINDAN_BARANGAYS = [
 
 const matchesBarangayInText = (text, brgy) => {
   if (!text || !brgy) return false;
-  const clean = brgy.trim().replace(/^Barangay\s+/i, '').trim();
+  const clean = brgy.trim().replace(/^Barangay\s+/i, '').replace(/^Brgy\.?\s*/i, '').trim();
   if (!clean) return false;
   const escaped = clean.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
   const regex = new RegExp(`(^|\\b|\\W)${escaped}(\\b|\\W|$)`, 'i');
@@ -193,7 +193,7 @@ router.post('/broadcast', requireRole(['Admin']), async (req, res) => {
     const payload = JSON.stringify({
       title: `${alertPrefix} - ${title}`,
       body: formattedBody,
-      icon: '/logo.png',
+      icon: '/icon-192.png',
       url: `/?broadcast=1&b_id=${encodeURIComponent(batchKey)}&title=${encodeURIComponent(title)}&msg=${encodeURIComponent(message)}&severity=${encodeURIComponent(severity)}&area=${encodeURIComponent(target_area)}`
     });
 
@@ -286,11 +286,14 @@ router.post('/broadcast/clear', requireRole(['Admin']), async (req, res) => {
       io.emit('safety-checkin-updated');
     }
 
-    // 2. End all active broadcasts in DB
+    // 2. End all active broadcasts (including evacuation broadcasts) in DB
     const [result] = await db.query(`
       UPDATE notifications 
-      SET reference_type = REPLACE(reference_type, 'broadcast:', 'broadcast_ended:') 
-      WHERE reference_type LIKE 'broadcast:%' 
+      SET reference_type = CASE
+        WHEN reference_type LIKE 'broadcast:%' THEN REPLACE(reference_type, 'broadcast:', 'broadcast_ended:')
+        ELSE 'evacuation_ended'
+      END
+      WHERE (reference_type LIKE 'broadcast:%' OR reference_type = 'evacuation')
       AND created_at >= NOW() - INTERVAL 24 HOUR
     `);
 
@@ -321,8 +324,17 @@ router.post('/broadcast/clear', requireRole(['Admin']), async (req, res) => {
 // ADMIN ONLY: Geofenced Mass Evacuation Alert
 router.post('/broadcast-evacuation', requireRole(['Admin']), async (req, res) => {
   const { title, message, lat, lng, radius_meters } = req.body;
-  if (!title || !message || lat === undefined || lng === undefined || !radius_meters) {
-    return res.status(400).json({ message: 'Title, message, lat, lng, and radius_meters are required' });
+  const parsedLat = (typeof lat === 'number' || (typeof lat === 'string' && lat.trim() !== '')) ? Number(lat) : NaN;
+  const parsedLng = (typeof lng === 'number' || (typeof lng === 'string' && lng.trim() !== '')) ? Number(lng) : NaN;
+  const parsedRadius = (typeof radius_meters === 'number' || (typeof radius_meters === 'string' && radius_meters.trim() !== '')) ? Number(radius_meters) : NaN;
+
+  if (
+    !title || !message ||
+    !Number.isFinite(parsedLat) || parsedLat < -90 || parsedLat > 90 ||
+    !Number.isFinite(parsedLng) || parsedLng < -180 || parsedLng > 180 ||
+    !Number.isFinite(parsedRadius) || parsedRadius <= 0
+  ) {
+    return res.status(400).json({ message: 'Title, message, valid lat, lng, and positive radius_meters are required' });
   }
 
   try {
@@ -342,25 +354,31 @@ router.post('/broadcast-evacuation', requireRole(['Admin']), async (req, res) =>
           ))
         )
       ) <= ?
-    `, [req.user.id, lat, lng, lat, radius_meters]);
+    `, [req.user.id, parsedLat, parsedLng, parsedLat, parsedRadius]);
 
     let sentCount = 0;
     const evacId = `evac_${Date.now()}`;
+    const evacSeverity = ['extreme', 'severe', 'advisory'].includes(req.body.severity) ? req.body.severity : 'severe';
+    const targetArea = req.body.target_area || 'Evacuation Zone';
+    const formattedMessage = `[${targetArea}] ${message}`;
+    const referenceType = `broadcast:${evacSeverity}:${evacId}`;
+
     const payload = JSON.stringify({
       title: title,
-      body: message,
-      icon: '/logo.png',
-      url: `/?broadcast=1&b_id=${encodeURIComponent(evacId)}&title=${encodeURIComponent(title)}&msg=${encodeURIComponent(message)}&severity=extreme`
+      body: formattedMessage,
+      icon: '/icon-192.png',
+      url: `/?broadcast=1&b_id=${encodeURIComponent(evacId)}&title=${encodeURIComponent(title)}&msg=${encodeURIComponent(message)}&severity=${encodeURIComponent(evacSeverity)}&area=${encodeURIComponent(targetArea)}`
     });
 
-    if (users.length > 0) {
-      // Bulk insert notifications for all users in geofence
-      const insertValues = users.map(u => [u.id, title, message, 'evacuation', null]);
-      await db.query(
-        'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
-        [insertValues]
-      );
+    // Always persist at least the issuing Admin's tracking row so active-broadcast & Stand Down remain consistent even if 0 GPS users are in the geofence
+    const recipientIds = users.length > 0 ? users.map(u => u.id) : [req.user.id];
+    const insertValues = recipientIds.map(uid => [uid, title, formattedMessage, referenceType, null]);
+    await db.query(
+      'INSERT INTO notifications (user_id, title, message, reference_type, reference_id) VALUES ?',
+      [insertValues]
+    );
 
+    if (users.length > 0) {
       // Dispatch WebPush in parallel
       const pushPromises = users
         .filter(u => u.push_subscription)
@@ -388,8 +406,9 @@ router.post('/broadcast-evacuation', requireRole(['Admin']), async (req, res) =>
         title,
         message,
         type: 'evacuation',
-        severity: 'extreme',
-        target_area: req.body.target_area || 'Evacuation Zone'
+        severity: evacSeverity,
+        target_area: targetArea,
+        created_at: new Date().toISOString()
       });
     }
 
@@ -419,7 +438,7 @@ router.post('/safety-checkin', async (req, res) => {
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('safety-checkin-updated', {
+      io.to('role:Admin').to('role:Responder').to(`user:${req.user.id}`).emit('safety-checkin-updated', {
         userId: req.user.id,
         status,
         updatedAt: new Date().toISOString()
@@ -562,10 +581,15 @@ router.put('/safety-checkins/:id/status', requireRole(['Admin', 'Responder']), a
   }
 
   try {
-    // Match by checkin id OR user_id to ensure reliable updates regardless of frontend parameter passed
+    const [existingRows] = await db.query('SELECT user_id FROM safety_checkins WHERE id = ?', [targetId]);
+    if (!existingRows || existingRows.length === 0) {
+      return res.status(404).json({ message: 'Resident check-in record not found' });
+    }
+    const targetUserId = existingRows[0].user_id;
+
     const [result] = await db.query(
-      'UPDATE safety_checkins SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ? OR user_id = ?',
-      [status, targetId, targetId]
+      'UPDATE safety_checkins SET status = ?, updated_at = CURRENT_TIMESTAMP WHERE id = ?',
+      [status, targetId]
     );
 
     if (result.affectedRows === 0) {
@@ -574,7 +598,11 @@ router.put('/safety-checkins/:id/status', requireRole(['Admin', 'Responder']), a
 
     const io = req.app.get('io');
     if (io) {
-      io.emit('safety-checkin-updated', { id: targetId, status, updatedAt: new Date().toISOString() });
+      let target = io.to('role:Admin').to('role:Responder');
+      if (targetUserId) {
+        target = target.to(`user:${targetUserId}`);
+      }
+      target.emit('safety-checkin-updated', { id: targetId, status, updatedAt: new Date().toISOString() });
     }
     return res.json({ message: `Resident status updated to ${status}` });
   } catch (error) {

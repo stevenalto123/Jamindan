@@ -55,12 +55,17 @@ const createVideoUpload = (maxSizeMB = 60) => multer({
   limits: { fileSize: maxSizeMB * 1024 * 1024 },
   fileFilter: (req, file, cb) => {
     const allowedExt = /\.(webm|mp4|mov|avi|mkv|ogg)$/i;
-    const allowedMime = /^(video\/(webm|mp4|quicktime|x-msvideo|ogg)|application\/octet-stream|video\/\*)$/i;
+    const allowedMime = /^(video\/(webm|mp4|quicktime|x-msvideo|ogg|x-matroska)|application\/octet-stream)(;.*)?$/i;
     const ext = path.extname(file.originalname || '');
+    const mimetype = file.mimetype || '';
     const hasValidExt = allowedExt.test(ext);
-    const hasValidMime = allowedMime.test(file.mimetype || '');
+    const hasValidMime = allowedMime.test(mimetype);
+    const isOctetStream = /^application\/octet-stream(;.*)?$/i.test(mimetype);
 
-    if (hasValidExt || hasValidMime || !ext) {
+    if (
+      (hasValidMime && !isOctetStream && (hasValidExt || !ext)) ||
+      ((!mimetype || isOctetStream) && hasValidExt)
+    ) {
       return cb(null, true);
     }
     cb(new Error(`Only video files (WebM, MP4, MOV) up to ${maxSizeMB}MB are allowed.`));

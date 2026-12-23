@@ -19,6 +19,9 @@ const escapeHtml = (str = '') => String(str)
   .replace(/"/g, '&quot;')
   .replace(/'/g, '&#39;');
 
+const hashResetToken = (rawToken) =>
+  crypto.createHash('sha256').update(String(rawToken)).digest('hex');
+
 // Strict Authentication Rate Limiter (Max 15 requests per 15 minutes)
 const authLimiter = rateLimit({
   windowMs: 15 * 60 * 1000,
@@ -98,8 +101,9 @@ router.post('/register', authLimiter, upload.fields([
       return res.status(400).json({ message: 'Password must be at least 8 characters long and contain at least one uppercase letter and one number.' });
     }
 
-    if (parseInt(age) < 18) {
-      return res.status(400).json({ message: 'You must be at least 18 years old to register. Minors should ask a parent or guardian to report for them.' });
+    const parsedAge = Number(String(age).trim());
+    if (!Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 120) {
+      return res.status(400).json({ message: 'Age must be a valid whole number between 18 and 120. Minors should ask a parent or guardian to report for them.' });
     }
 
     const id_photo_path = req.files && req.files['id_photo'] ? req.files['id_photo'][0].path : null;
@@ -138,7 +142,7 @@ router.post('/register', authLimiter, upload.fields([
       VALUES (?, ?, ?, 'Resident', ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?)
     `, [
       username.trim().toLowerCase(), email.trim().toLowerCase(), password_hash, 
-      full_name.trim(), cleanPhone, barangay.trim(), parseInt(age), date_of_birth || null,
+      full_name.trim(), cleanPhone, barangay.trim(), parsedAge, date_of_birth || null,
       id_type.trim(), id_photo_path, selfie_photo_path,
       purok_sitio || null, blood_type || null, allergies || null, medical_conditions || null,
       emergency_contact_name || null, emergency_contact_phone || null
@@ -156,14 +160,21 @@ router.post('/register', authLimiter, upload.fields([
 router.post('/login', authLimiter, async (req, res) => {
   const { username, password } = req.body;
 
-  if (!username || !password) {
+  if (typeof username !== 'string' || typeof password !== 'string' || !username.trim() || !password) {
     return res.status(400).json({ message: 'Username and password are required' });
   }
 
   try {
     const [rows] = await db.execute('SELECT * FROM users WHERE username = ?', [username.trim().toLowerCase()]);
     const user = rows[0];
-    if (!user) {
+    if (!user || !user.password_hash) {
+      return res.status(401).json({ message: 'Invalid username or password' });
+    }
+
+    // Verify password BEFORE returning account status errors to prevent unauthenticated status enumeration
+    const passwordMatch = bcrypt.compareSync(password, user.password_hash);
+    if (!passwordMatch) {
+      await db.logAudit(`Failed login attempt`, username.trim().toLowerCase(), req.ip);
       return res.status(401).json({ message: 'Invalid username or password' });
     }
 
@@ -175,12 +186,6 @@ router.post('/login', authLimiter, async (req, res) => {
     if (user.role === 'Resident' && !user.is_verified) {
       await db.logAudit(`Login blocked (pending verification)`, username.trim().toLowerCase(), req.ip);
       return res.status(403).json({ message: 'Account pending verification. Please wait for an administrator to review your ID. You will receive an email (check your Spam folder) once approved.' });
-    }
-
-    const passwordMatch = bcrypt.compareSync(password, user.password_hash);
-    if (!passwordMatch) {
-      await db.logAudit(`Failed login attempt`, username.trim().toLowerCase(), req.ip);
-      return res.status(401).json({ message: 'Invalid username or password' });
     }
 
     const token = jwt.sign(
@@ -282,24 +287,77 @@ router.put('/profile', authRequired, async (req, res) => {
     const lockIdentity = existing.role === 'Resident' && Boolean(existing.is_verified);
     const nextFullName = lockIdentity
       ? existing.full_name
-      : (full_name && full_name.trim() ? full_name.trim() : existing.full_name);
-    const nextAge = lockIdentity
-      ? existing.age
-      : (age !== undefined && age !== '' && !Number.isNaN(parseInt(age, 10)) ? parseInt(age, 10) : existing.age);
+      : (typeof full_name === 'string' && full_name.trim() ? full_name.trim() : existing.full_name);
+
+    let nextAge = existing.age;
+    if (!lockIdentity && age !== undefined && age !== null && (typeof age === 'number' || (typeof age === 'string' && age.trim() !== ''))) {
+      const parsedNextAge = Number(typeof age === 'string' ? age.trim() : age);
+      if (!Number.isInteger(parsedNextAge) || parsedNextAge < 0 || parsedNextAge > 120) {
+        return res.status(400).json({ message: 'Age must be a valid whole number between 0 and 120.' });
+      }
+      nextAge = parsedNextAge;
+    } else if (!lockIdentity && age !== undefined && age !== null && typeof age !== 'string' && typeof age !== 'number') {
+      return res.status(400).json({ message: 'Age must be a valid whole number between 0 and 120.' });
+    }
+
     const nextDob = lockIdentity
       ? existing.date_of_birth
       : (date_of_birth !== undefined ? (date_of_birth || existing.date_of_birth) : existing.date_of_birth);
-    const nextPhone = phone !== undefined && phone.trim() ? phone.trim() : existing.phone;
-    const nextBarangay = barangay !== undefined && barangay.trim() ? barangay.trim() : existing.barangay;
-    const nextEmail = email !== undefined && String(email).trim() ? String(email).trim() : existing.email;
+
+    if (!lockIdentity && date_of_birth) {
+      const dobStr = typeof date_of_birth === 'string' ? date_of_birth.trim() : '';
+      const dobDate = new Date(dobStr);
+      const todayPst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
+      const dobIso = /^\d{4}-\d{2}-\d{2}/.test(dobStr) ? dobStr.slice(0, 10) : null;
+      if (Number.isNaN(dobDate.getTime()) || (dobIso ? dobIso > todayPst : dobDate > new Date())) {
+        return res.status(400).json({ message: 'Date of birth cannot be in the future.' });
+      }
+    }
+
+    let nextPhone = typeof phone === 'string' && phone.trim() ? phone.trim() : existing.phone;
+    if (nextPhone) {
+      nextPhone = String(nextPhone).replace(/[\s\-\(\)\+]/g, '');
+      if (nextPhone.startsWith('639')) {
+        nextPhone = '09' + nextPhone.slice(3);
+      }
+    }
+    const nextBarangay = typeof barangay === 'string' && barangay.trim() ? barangay.trim() : existing.barangay;
+    const nextEmail = typeof email === 'string' && email.trim()
+      ? email.trim().toLowerCase()
+      : (existing.email ? String(existing.email).trim().toLowerCase() : null);
     const nextAvatar = avatar ? avatar : existing.avatar;
 
     if (!nextFullName || !nextPhone || !nextBarangay) {
       return res.status(400).json({ message: 'Full name, phone, and barangay are required' });
     }
 
+    if (!/^09\d{9}$/.test(nextPhone)) {
+      return res.status(400).json({ message: 'Phone number must be a valid 11-digit Philippine mobile number starting with 09.' });
+    }
+
+    let cleanEmergencyPhone = null;
+    if (emergency_contact_phone && String(emergency_contact_phone).trim()) {
+      cleanEmergencyPhone = String(emergency_contact_phone).trim().replace(/[\s\-\(\)\+]/g, '');
+      if (cleanEmergencyPhone.startsWith('639')) {
+        cleanEmergencyPhone = '09' + cleanEmergencyPhone.slice(3);
+      }
+      if (!/^09\d{9}$/.test(cleanEmergencyPhone)) {
+        return res.status(400).json({ message: 'Emergency contact phone must be a valid 11-digit Philippine mobile number starting with 09.' });
+      }
+    }
+
     if (nextEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(nextEmail)) {
       return res.status(400).json({ message: 'Please enter a valid email address.' });
+    }
+
+    if (nextEmail) {
+      const [duplicateEmails] = await db.execute(
+        'SELECT id FROM users WHERE LOWER(email) = ? AND id != ? LIMIT 1',
+        [nextEmail, req.user.id]
+      );
+      if (duplicateEmails.length > 0) {
+        return res.status(409).json({ message: 'That email address is already registered to another account.' });
+      }
     }
 
     await db.execute(`
@@ -321,13 +379,16 @@ router.put('/profile', authRequired, async (req, res) => {
       allergies || null,
       medical_conditions || null,
       emergency_contact_name || null,
-      emergency_contact_phone || null,
+      cleanEmergencyPhone,
       req.user.id
     ]);
 
     await db.logAudit(`Profile details updated`, req.user.username, req.ip);
     return res.json({ message: 'Profile updated successfully' });
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'That email address is already registered to another account.' });
+    }
     console.error('Profile update error:', error);
     return res.status(500).json({ message: 'Server error while updating profile' });
   }
@@ -372,16 +433,32 @@ router.put('/change-password', authRequired, async (req, res) => {
 // Update user live location coordinates (responders)
 router.put('/location', authRequired, async (req, res) => {
   const { latitude, longitude } = req.body;
-  if (latitude === undefined || longitude === undefined) {
+  const isValidCoordInput = (v) =>
+    typeof v === 'number' || (typeof v === 'string' && v.trim() !== '');
+
+  if (!isValidCoordInput(latitude) || !isValidCoordInput(longitude)) {
     return res.status(400).json({ message: 'Latitude and longitude are required' });
   }
+
+  const parsedLat = Number(typeof latitude === 'string' ? latitude.trim() : latitude);
+  const parsedLng = Number(typeof longitude === 'string' ? longitude.trim() : longitude);
+  if (
+    !Number.isFinite(parsedLat) || !Number.isFinite(parsedLng) ||
+    parsedLat < -90 || parsedLat > 90 ||
+    parsedLng < -180 || parsedLng > 180
+  ) {
+    return res.status(400).json({
+      message: 'Invalid coordinates. Latitude must be between -90 and 90, and longitude between -180 and 180.'
+    });
+  }
+
   try {
     await db.execute('UPDATE users SET current_lat = ?, current_lng = ? WHERE id = ?', [
-      latitude ? parseFloat(latitude) : null,
-      longitude ? parseFloat(longitude) : null,
+      parsedLat,
+      parsedLng,
       req.user.id
     ]);
-    return res.json({ message: 'Location updated successfully' });
+    return res.json({ message: 'Location updated successfully', latitude: parsedLat, longitude: parsedLng });
   } catch (error) {
     console.error('Update location error:', error);
     return res.status(500).json({ message: 'Server error while updating location' });
@@ -556,26 +633,32 @@ async function sendEmail({ to, subject, html, text }) {
 };
 
 router.post('/forgot-password', authLimiter, async (req, res) => {
-  const { email } = req.body;
-  if (!email) return res.status(400).json({ message: 'Email is required.' });
+  const identifier = typeof req.body.email === 'string' ? req.body.email.trim().toLowerCase() : '';
+  if (!identifier) return res.status(400).json({ message: 'Email or username is required.' });
+
+  const genericMessage = 'If an account with that email or username exists, a password reset link has been sent.';
 
   try {
-    const [users] = await db.query('SELECT id, full_name, username, email FROM users WHERE username = ? OR email = ? LIMIT 1', [email, email]);
+    const [users] = await db.query(
+      'SELECT id, full_name, username, email FROM users WHERE LOWER(username) = ? OR LOWER(email) = ? LIMIT 1',
+      [identifier, identifier]
+    );
     const user = users[0];
 
-    if (!user) {
-      return res.status(404).json({ message: 'No account found with that username or email.' });
+    // Always return generic 200 to prevent account/email enumeration
+    if (!user || !user.email) {
+      return res.status(200).json({ message: genericMessage });
     }
 
-    if (!user.email) {
-      return res.status(400).json({ message: 'Your old account does not have an email address attached. Please create a new account.' });
-    }
-
-    // Generate token
+    // Generate cryptographically secure token and store only its SHA-256 hash in DB
     const token = crypto.randomBytes(32).toString('hex');
+    const tokenHash = hashResetToken(token);
     const expiresAt = new Date(Date.now() + 3600000); // 1 hour
 
-    await db.execute('INSERT INTO password_resets (email, token, expires_at) VALUES (?, ?, ?)', [user.email, token, expiresAt]);
+    await db.execute(
+      'INSERT INTO password_resets (email, token, expires_at) VALUES (?, ?, ?)',
+      [String(user.email).trim().toLowerCase(), tokenHash, expiresAt]
+    );
 
     // Securely determine client URL against strict allowlist to avoid Host/Origin header injection
     const defaultOrigin = process.env.CLIENT_ORIGIN || 'https://jamindan-flax.vercel.app';
@@ -596,28 +679,32 @@ router.post('/forgot-password', authLimiter, async (req, res) => {
     }
     const resetLink = `${clientUrl}/reset-password/${token}`;
 
-    const info = await sendEmail({
-      to: user.email,
-      subject: 'Password Reset Request',
-      text: `Hello ${user.full_name},\n\nYou requested a password reset. Click the link below to reset it:\n\n${resetLink}\n\nThis link is valid for 1 hour.\n\nIf you did not request this, please ignore this email.`,
-      html: `
-        <h3>Password Reset</h3>
-        <p>Hello ${escapeHtml(user.full_name)},</p>
-        <p>You requested a password reset. Click the button below to reset it:</p>
-        <a href="${resetLink}" style="display:inline-block;padding:10px 20px;background:#c0392b;color:#fff;text-decoration:none;border-radius:5px;">Reset Password</a>
-        <p><br>If the button doesn't work (or if this email is in your Spam folder), copy and paste the following link into your browser:</p>
-        <p style="word-break: break-all; color: #3498db;">${resetLink}</p>
-        <p><br>This link is valid for 1 hour.</p>
-        <p>If you did not request this, please ignore this email.</p>
-      `
-    });
+    try {
+      const info = await sendEmail({
+        to: user.email,
+        subject: 'Password Reset Request',
+        text: `Hello ${user.full_name},\n\nYou requested a password reset. Click the link below to reset it:\n\n${resetLink}\n\nThis link is valid for 1 hour.\n\nIf you did not request this, please ignore this email.`,
+        html: `
+          <h3>Password Reset</h3>
+          <p>Hello ${escapeHtml(user.full_name)},</p>
+          <p>You requested a password reset. Click the button below to reset it:</p>
+          <a href="${resetLink}" style="display:inline-block;padding:10px 20px;background:#c0392b;color:#fff;text-decoration:none;border-radius:5px;">Reset Password</a>
+          <p><br>If the button doesn't work (or if this email is in your Spam folder), copy and paste the following link into your browser:</p>
+          <p style="word-break: break-all; color: #3498db;">${resetLink}</p>
+          <p><br>This link is valid for 1 hour.</p>
+          <p>If you did not request this, please ignore this email.</p>
+        `
+      });
+      console.log('Password Reset Email sent: %s', info.messageId);
+    } catch (mailErr) {
+      // Log internally without exposing account existence or provider errors to unauthenticated callers
+      console.error('Forgot password email dispatch failed:', mailErr);
+    }
 
-    console.log('Password Reset Email sent: %s', info.messageId);
-
-    res.json({ message: 'If that email exists in our system, a reset link has been sent.' });
+    return res.status(200).json({ message: genericMessage });
   } catch (error) {
     console.error('Forgot password error:', error);
-    res.status(500).json({ message: 'Failed to process request: ' + error.message });
+    return res.status(500).json({ message: 'Unable to process password reset request right now.' });
   }
 });
 
@@ -633,8 +720,13 @@ router.post('/reset-password', authLimiter, async (req, res) => {
   }
 
   try {
-    // 1. Verify token exists and is not expired
-    const [rows] = await db.query('SELECT email FROM password_resets WHERE token = ? AND expires_at > NOW() ORDER BY id DESC LIMIT 1', [token]);
+    // 1. Verify token exists (SHA-256 hashed, with backward-safe fallback for any pre-migration token) and is not expired
+    const rawToken = String(token).trim();
+    const tokenHash = hashResetToken(rawToken);
+    const [rows] = await db.query(
+      'SELECT email FROM password_resets WHERE (token = ? OR token = ?) AND expires_at > NOW() ORDER BY id DESC LIMIT 1',
+      [tokenHash, rawToken]
+    );
     
     if (rows.length === 0) {
       return res.status(400).json({ message: 'Invalid or expired reset token. Please request a new one.' });
@@ -646,24 +738,26 @@ router.post('/reset-password', authLimiter, async (req, res) => {
     const salt = await bcrypt.genSalt(10);
     const hashedPassword = await bcrypt.hash(newPassword, salt);
 
-      // 3. Update User
-      // (The email passed in was either the username or the actual email they used to request the reset)
-      const [updateResult] = await db.execute('UPDATE users SET password_hash = ? WHERE username = ? OR email = ?', [hashedPassword, email, email]);
-  
-      if (updateResult.affectedRows === 0) {
-        return res.status(404).json({ message: 'User not found to update.' });
-      }
+    // 3. Update User
+    const [updateResult] = await db.execute(
+      'UPDATE users SET password_hash = ? WHERE LOWER(username) = ? OR LOWER(email) = ?',
+      [hashedPassword, String(email).trim().toLowerCase(), String(email).trim().toLowerCase()]
+    );
 
-    // 4. Delete the used token
-    await db.execute('DELETE FROM password_resets WHERE email = ?', [email]);
+    if (updateResult.affectedRows === 0) {
+      return res.status(404).json({ message: 'User not found to update.' });
+    }
+
+    // 4. Delete the used token(s)
+    await db.execute('DELETE FROM password_resets WHERE LOWER(email) = ?', [String(email).trim().toLowerCase()]);
 
     await db.logAudit(`Password reset via email for: ${email}`, 'System', req.ip);
 
-    res.json({ message: 'Password successfully reset. You can now log in.' });
+    return res.json({ message: 'Password successfully reset. You can now log in.' });
 
   } catch (error) {
     console.error('Reset password error:', error);
-    res.status(500).json({ message: 'Server error while resetting password.' });
+    return res.status(500).json({ message: 'Server error while resetting password.' });
   }
 });
 

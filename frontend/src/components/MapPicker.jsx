@@ -13,6 +13,7 @@ const MapPicker = ({ lat, lng, onChange }) => {
   const mapRef = useRef(null);
   const markerRef = useRef(null);
   const onChangeRef = useRef(onChange);
+  const userInteractedRef = useRef(false);
 
   useEffect(() => {
     onChangeRef.current = onChange;
@@ -20,8 +21,12 @@ const MapPicker = ({ lat, lng, onChange }) => {
 
   useEffect(() => {
     let isMounted = true;
-    const startLat = Number.isFinite(Number(lat)) ? Number(lat) : 11.4287; // Jamindan, Capiz Center
-    const startLng = Number.isFinite(Number(lng)) ? Number(lng) : 122.4842;
+    const hasPrefilledCoords =
+      lat !== null && lat !== undefined && lat !== '' &&
+      lng !== null && lng !== undefined && lng !== '' &&
+      Number.isFinite(Number(lat)) && Number.isFinite(Number(lng));
+    const startLat = hasPrefilledCoords ? Number(lat) : 11.4287; // Jamindan, Capiz Center
+    const startLng = hasPrefilledCoords ? Number(lng) : 122.4842;
 
     // Define custom theme icon to prevent Vite path breakage and match branding
     const customIcon = L.divIcon({
@@ -48,35 +53,38 @@ const MapPicker = ({ lat, lng, onChange }) => {
         attributionControl: false,
         fullscreenControl: true,
         fullscreenControlOptions: {
-          position: 'topright'
+          position: 'topright',
+          forcePseudoFullscreen: true
         }
       }).setView([startLat, startLng], 14);
 
-      // Auto-detect real GPS location on mount
-      if (Capacitor.isNativePlatform()) {
-        Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 5000 }).then((coordinates) => {
-          if (!isMounted) return;
-          const gpsLat = coordinates.coords.latitude;
-          const gpsLng = coordinates.coords.longitude;
-          onChangeRef.current?.(gpsLat, gpsLng);
-          if (mapRef.current && markerRef.current) {
-            mapRef.current.setView([gpsLat, gpsLng], 16);
-            markerRef.current.setLatLng([gpsLat, gpsLng]);
-          }
-        }).catch(err => console.warn("Auto GPS failed", err));
-      } else if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition((pos) => {
-          if (!isMounted) return;
-          const gpsLat = pos.coords.latitude;
-          const gpsLng = pos.coords.longitude;
-          onChangeRef.current?.(gpsLat, gpsLng);
-          if (mapRef.current && markerRef.current) {
-            mapRef.current.setView([gpsLat, gpsLng], 16);
-            markerRef.current.setLatLng([gpsLat, gpsLng]);
-          }
-        }, (err) => {
-          console.warn("Browser Auto GPS failed", err);
-        }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+      // Auto-detect real GPS location on mount ONLY when no pre-filled coordinates were supplied
+      if (!hasPrefilledCoords) {
+        if (Capacitor.isNativePlatform()) {
+          Geolocation.getCurrentPosition({ enableHighAccuracy: true, timeout: 5000 }).then((coordinates) => {
+            if (!isMounted || userInteractedRef.current) return;
+            const gpsLat = coordinates.coords.latitude;
+            const gpsLng = coordinates.coords.longitude;
+            onChangeRef.current?.(gpsLat, gpsLng);
+            if (mapRef.current && markerRef.current) {
+              mapRef.current.setView([gpsLat, gpsLng], 16);
+              markerRef.current.setLatLng([gpsLat, gpsLng]);
+            }
+          }).catch(err => console.warn("Auto GPS failed", err));
+        } else if (navigator.geolocation) {
+          navigator.geolocation.getCurrentPosition((pos) => {
+            if (!isMounted || userInteractedRef.current) return;
+            const gpsLat = pos.coords.latitude;
+            const gpsLng = pos.coords.longitude;
+            onChangeRef.current?.(gpsLat, gpsLng);
+            if (mapRef.current && markerRef.current) {
+              mapRef.current.setView([gpsLat, gpsLng], 16);
+              markerRef.current.setLatLng([gpsLat, gpsLng]);
+            }
+          }, (err) => {
+            console.warn("Browser Auto GPS failed", err);
+          }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 0 });
+        }
       }
 
       // Add OpenStreetMap tiles
@@ -93,13 +101,26 @@ const MapPicker = ({ lat, lng, onChange }) => {
       // Listen to drag events
       markerRef.current.on('dragend', () => {
         if (!markerRef.current) return;
+        userInteractedRef.current = true;
         const position = markerRef.current.getLatLng();
         onChangeRef.current?.(position.lat, position.lng);
       });
 
+      // Keep ancestor .glass-card from trapping position:fixed pseudo-fullscreen via backdrop-filter
+      const toggleAncestorGlass = (active) => {
+        const glass = mapContainerRef.current?.closest('.glass-card');
+        if (glass) glass.classList.toggle('has-fullscreen-map', active);
+        setTimeout(() => {
+          if (mapRef.current) mapRef.current.invalidateSize();
+        }, 150);
+      };
+      mapRef.current.on('enterFullscreen', () => toggleAncestorGlass(true));
+      mapRef.current.on('exitFullscreen', () => toggleAncestorGlass(false));
+
       // Listen to map clicks
       mapRef.current.on('click', (e) => {
         if (!markerRef.current) return;
+        userInteractedRef.current = true;
         const { lat: nextLat, lng: nextLng } = e.latlng;
         markerRef.current.setLatLng([nextLat, nextLng]);
         onChangeRef.current?.(nextLat, nextLng);
@@ -108,6 +129,8 @@ const MapPicker = ({ lat, lng, onChange }) => {
 
     return () => {
       isMounted = false;
+      const glass = mapContainerRef.current?.closest('.glass-card');
+      if (glass) glass.classList.remove('has-fullscreen-map');
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
@@ -117,6 +140,9 @@ const MapPicker = ({ lat, lng, onChange }) => {
   }, []);
 
   useEffect(() => {
+    if (lat === null || lat === undefined || lat === '' || lng === null || lng === undefined || lng === '') {
+      return;
+    }
     const parsedLat = Number(lat);
     const parsedLng = Number(lng);
     if (!mapRef.current || !markerRef.current || !Number.isFinite(parsedLat) || !Number.isFinite(parsedLng)) {
@@ -181,7 +207,7 @@ const MapPicker = ({ lat, lng, onChange }) => {
     <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
       <div 
         ref={mapContainerRef} 
-        style={{ height: '300px', width: '100%', borderRadius: '10px', border: '1px solid var(--border-color)', zIndex: 1 }} 
+        style={{ height: '300px', width: '100%', borderRadius: '10px', border: '1px solid var(--border-color)' }} 
       />
       <button 
         type="button" 

@@ -40,13 +40,11 @@ export const AuthProvider = ({ children }) => {
   const [token, setToken] = useState(() => safeStorageGet(sessionStorage, 'token') || safeStorageGet(localStorage, 'token') || null);
   const [loading, setLoading] = useState(true);
 
-  // Sync token to Axios headers and active session cache
+  // Sync active token to storage (never mutate global axios.defaults.headers.common to prevent third-party JWT leaks)
   useEffect(() => {
     if (token) {
-      axios.defaults.headers.common['Authorization'] = `Bearer ${token}`;
       safeStorageSet(sessionStorage, 'token', token);
     } else {
-      delete axios.defaults.headers.common['Authorization'];
       safeStorageRemove(sessionStorage, 'token');
       safeStorageRemove(localStorage, 'token');
     }
@@ -137,8 +135,20 @@ export const AuthProvider = ({ children }) => {
 
       let subscription = await registration.pushManager.getSubscription();
       if (!subscription) {
-        // VAPID Public Key from .env
-        const publicVapidKey = import.meta.env.VITE_VAPID_PUBLIC_KEY || 'BJd5fK6r2z9Z39nPfgkV3kKcE9K3K7nvIAC7GFQdgZodVaVz-DRXaCVUoeb3VSjQxQCgJ3jPiDKm6cOI1PuU-oM';
+        let publicVapidKey = import.meta.env.VITE_VAPID_PUBLIC_KEY || null;
+        if (!publicVapidKey) {
+          try {
+            const keyRes = await axios.get('/api/push/public-key');
+            if (keyRes.data?.configured && keyRes.data?.publicKey) {
+              publicVapidKey = keyRes.data.publicKey;
+            }
+          } catch (keyErr) {
+            publicVapidKey = null;
+          }
+        }
+        if (!publicVapidKey) {
+          return;
+        }
         subscription = await registration.pushManager.subscribe({
           userVisibleOnly: true,
           applicationServerKey: urlBase64ToUint8Array(publicVapidKey)
@@ -165,7 +175,6 @@ export const AuthProvider = ({ children }) => {
     const res = await axios.post('/api/auth/login', { username, password });
     const serializedUser = JSON.stringify(res.data.user);
 
-    axios.defaults.headers.common['Authorization'] = `Bearer ${res.data.token}`;
     safeStorageSet(sessionStorage, 'token', res.data.token);
     safeStorageSet(sessionStorage, 'cached_user', serializedUser);
 
@@ -194,21 +203,55 @@ export const AuthProvider = ({ children }) => {
 
   const logout = async () => {
     const logoutPath = typeof window !== 'undefined' ? window.location.pathname : '';
-    try {
-      await axios.post('/api/auth/logout');
-    } catch (err) {
-      console.error('Failed to log logout action on backend', err);
-    } finally {
-      setToken(null);
-      setUser(null);
-      delete axios.defaults.headers.common['Authorization'];
-      safeStorageRemove(sessionStorage, 'token');
-      safeStorageRemove(sessionStorage, 'cached_user');
-      safeStorageRemove(localStorage, 'token');
-      safeStorageRemove(localStorage, 'cached_user');
-      if (logoutPath) {
-        safeStorageSet(sessionStorage, 'logged_out_from', logoutPath);
+    const activeToken = token || safeStorageGet(sessionStorage, 'token') || safeStorageGet(localStorage, 'token');
+    const baseUrl = (axios.defaults.baseURL || BACKEND_URL || '').replace(/\/+$/, '');
+
+    // Best-effort non-blocking browser push unsubscribe so shared devices don't receive the previous user's alerts
+    if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+      try {
+        navigator.serviceWorker.getRegistration?.().then((registration) => {
+          return registration?.pushManager?.getSubscription?.();
+        }).then((sub) => {
+          if (sub) return sub.unsubscribe();
+        }).catch(() => {});
+      } catch (pushErr) {
+        // Non-blocking cleanup
       }
+    }
+
+    // Best-effort non-blocking backend cleanup using keepalive with captured token so logout never hangs offline
+    if (activeToken && typeof fetch === 'function') {
+      const authHeaders = {
+        'Content-Type': 'application/json',
+        'Authorization': `Bearer ${activeToken}`
+      };
+      try {
+        fetch(`${baseUrl}/api/push/unsubscribe`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: '{}',
+          keepalive: true
+        }).catch(() => {});
+        fetch(`${baseUrl}/api/auth/logout`, {
+          method: 'POST',
+          headers: authHeaders,
+          body: '{}',
+          keepalive: true
+        }).catch(() => {});
+      } catch (err) {
+        // Non-blocking cleanup
+      }
+    }
+
+    setToken(null);
+    setUser(null);
+    safeStorageRemove(sessionStorage, 'token');
+    safeStorageRemove(sessionStorage, 'cached_user');
+    safeStorageRemove(sessionStorage, 'audio_unlocked');
+    safeStorageRemove(localStorage, 'token');
+    safeStorageRemove(localStorage, 'cached_user');
+    if (logoutPath) {
+      safeStorageSet(sessionStorage, 'logged_out_from', logoutPath);
     }
   };
 

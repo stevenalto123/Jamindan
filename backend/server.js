@@ -15,31 +15,39 @@ dns.setDefaultResultOrder('ipv4first'); // Force IPv4 globally for Render to fix
 app.set('trust proxy', 1); // Trust Render reverse proxy for rate limiter
 
 // Shared CORS origin validator for both Express and Socket.IO
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:5174',
-  process.env.CLIENT_ORIGIN
-].filter(Boolean);
+const envOrigins = (process.env.CLIENT_ORIGIN || '')
+  .split(',')
+  .map(o => o.trim().replace(/\/+$/, ''))
+  .filter(Boolean);
+
+const allowedOrigins = Array.from(new Set([
+  'https://jamindan-flax.vercel.app',
+  'https://jamindann.netlify.app',
+  'capacitor://localhost',
+  'ionic://localhost',
+  'https://localhost',
+  ...envOrigins,
+  ...(process.env.NODE_ENV !== 'production' ? ['http://localhost:5173', 'http://localhost:5174'] : [])
+]));
 
 const isOriginAllowed = (origin) => {
   if (!origin) return true;
-  if (process.env.NODE_ENV !== 'production') return true;
-  if (allowedOrigins.indexOf(origin) !== -1) return true;
-  try {
-    const originUrl = new URL(origin);
-    const validProtocol = ['http:', 'https:', 'capacitor:', 'ionic:'].includes(originUrl.protocol);
-    return (
-      validProtocol &&
-      (
-        originUrl.hostname === 'localhost' ||
-        originUrl.hostname === '127.0.0.1' ||
-        originUrl.hostname.endsWith('.vercel.app') ||
-        originUrl.hostname.endsWith('.netlify.app')
-      )
-    );
-  } catch (e) {
-    return false;
+  const normalized = origin.replace(/\/+$/, '');
+  if (allowedOrigins.includes(normalized)) return true;
+  if (process.env.NODE_ENV !== 'production') {
+    try {
+      const originUrl = new URL(normalized);
+      if (
+        ['http:', 'https:'].includes(originUrl.protocol) &&
+        (originUrl.hostname === 'localhost' || originUrl.hostname === '127.0.0.1')
+      ) {
+        return true;
+      }
+    } catch (e) {
+      return false;
+    }
   }
+  return false;
 };
 
 const server = http.createServer(app);
@@ -135,10 +143,10 @@ app.get('/api/health', (req, res) => {
 // Error handling middleware
 app.use((err, req, res, next) => {
   console.error('Unhandled Error:', err);
-  if (err && (err.name === 'MulterError' || err.code === 'LIMIT_FILE_SIZE' || /only image/i.test(err.message || ''))) {
+  if (err && (err.name === 'MulterError' || err.code === 'LIMIT_FILE_SIZE' || /only (image|video)/i.test(err.message || ''))) {
     const message = err.code === 'LIMIT_FILE_SIZE'
-      ? 'Uploaded image file is too large.'
-      : (err.message || 'Invalid image upload');
+      ? 'Uploaded file is too large.'
+      : (err.message || 'Invalid file upload');
     return res.status(400).json({ message });
   }
   const status = err.status || (err.message && err.message.startsWith('CORS Policy') ? 403 : 500);
@@ -147,99 +155,237 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Optional JWT verification on Socket.IO handshake (allows public alert listeners while authenticating room joins)
-io.use((socket, next) => {
+// Helper: verify JWT and confirm user is active & verified in TiDB
+const verifySocketUserFromToken = async (token) => {
+  if (!token || typeof token !== 'string') return null;
+  try {
+    const decoded = jwt.verify(token, getJwtSecret());
+    if (!decoded || !decoded.id) return null;
+    const [rows] = await db.execute(
+      'SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?',
+      [decoded.id]
+    );
+    const user = rows[0];
+    if (!user || !user.is_active) return null;
+    if (user.role === 'Resident' && !user.is_verified) return null;
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      agency_type: user.agency_type
+    };
+  } catch (err) {
+    return null;
+  }
+};
+
+const verifyActiveSocketUser = async (userId) => {
+  if (!userId) return null;
+  try {
+    const [rows] = await db.execute(
+      'SELECT id, username, role, agency_type, is_active, is_verified FROM users WHERE id = ?',
+      [userId]
+    );
+    const user = rows[0];
+    if (!user || !user.is_active) return null;
+    if (user.role === 'Resident' && !user.is_verified) return null;
+    return {
+      id: user.id,
+      username: user.username,
+      role: user.role,
+      agency_type: user.agency_type
+    };
+  } catch (err) {
+    return null;
+  }
+};
+
+const evictSocketFromPrivateRooms = (socket) => {
+  if (!socket) return;
+  for (const room of Array.from(socket.rooms || [])) {
+    if (room.startsWith('role:') || room.startsWith('user:') || room.startsWith('incident-')) {
+      socket.leave(room);
+    }
+  }
+  socket.user = null;
+};
+
+// Optional JWT verification on Socket.IO handshake (allows public NDRRMC alert listeners while isolating authenticated rooms)
+io.use(async (socket, next) => {
   const rawAuthHeader = socket.handshake?.headers?.authorization;
   const headerToken = typeof rawAuthHeader === 'string' && rawAuthHeader.startsWith('Bearer ')
     ? rawAuthHeader.slice(7)
     : null;
   const token = socket.handshake?.auth?.token || headerToken;
   if (token) {
-    try {
-      socket.user = jwt.verify(token, getJwtSecret());
-    } catch (err) {
-      socket.user = null;
-    }
+    socket.user = await verifySocketUserFromToken(token);
   } else {
     socket.user = null;
   }
   next();
 });
 
-// WebRTC Signaling Events
+// WebRTC Signaling & Room-Scoped Real-Time Events
 io.on('connection', (socket) => {
   console.log('New Socket.IO Connection:', socket.id);
 
-  socket.on('broadcaster-ready', () => {
-    // Broadcaster ready, tell authorized incident rooms
-    const rooms = Array.from(socket.rooms).filter(r => r !== socket.id);
-    rooms.forEach(r => socket.to(r).emit('broadcaster-ready'));
+  // Join authenticated sockets into role-scoped and user-scoped rooms only
+  if (socket.user) {
+    socket.join(`role:${socket.user.role}`);
+    socket.join(`user:${socket.user.id}`);
+  }
+
+  socket.on('broadcaster-ready', async (payload) => {
+    try {
+      if (!socket.user) return;
+      const activeUser = await verifyActiveSocketUser(socket.user.id);
+      if (!activeUser) {
+        evictSocketFromPrivateRooms(socket);
+        return;
+      }
+      socket.user = activeUser;
+
+      const incidentIdRaw = typeof payload === 'object' && payload !== null ? payload.incidentId : payload;
+      const parsedId = incidentIdRaw !== undefined && incidentIdRaw !== null ? parseInt(incidentIdRaw, 10) : null;
+
+      let targetIncidentIds = [];
+      if (Number.isInteger(parsedId) && parsedId > 0) {
+        if (socket.rooms.has(`incident-${parsedId}`)) {
+          targetIncidentIds = [parsedId];
+        }
+      } else {
+        targetIncidentIds = Array.from(socket.rooms)
+          .filter(r => r.startsWith('incident-'))
+          .map(r => parseInt(r.slice('incident-'.length), 10))
+          .filter(n => Number.isInteger(n) && n > 0);
+      }
+
+      const isPrivileged = activeUser.role === 'Admin' || activeUser.role === 'Responder';
+      for (const incId of targetIncidentIds) {
+        const [rows] = await db.execute('SELECT reporter_id FROM incidents WHERE id = ?', [incId]);
+        if (!rows || rows.length === 0) continue;
+        const isOwner = Number(rows[0].reporter_id) === Number(activeUser.id);
+        if (!isOwner && !isPrivileged) {
+          socket.emit('room-error', { incidentId: incId, message: 'Unauthorized to broadcast on this incident.' });
+          continue;
+        }
+        socket.to(`incident-${incId}`).emit('broadcaster-ready', {
+          incidentId: incId,
+          broadcasterId: socket.id
+        });
+      }
+    } catch (err) {
+      console.error('broadcaster-ready error:', err);
+    }
   });
 
   // Broadcaster (Resident) or Admin/Responder joins the room for a specific incident
-  socket.on('join-incident-room', async (payload) => {
+  socket.on('join-incident-room', async (payload, callback) => {
+    const reply = (res) => {
+      if (typeof callback === 'function') callback(res);
+    };
     try {
       const incidentIdRaw = typeof payload === 'object' && payload !== null ? payload.incidentId : payload;
       const parsedId = parseInt(incidentIdRaw, 10);
-      if (!Number.isInteger(parsedId) || parsedId <= 0) return;
-
-      let activeUser = socket.user;
-      if (!activeUser && payload && typeof payload === 'object' && payload.token) {
-        try {
-          activeUser = jwt.verify(payload.token, getJwtSecret());
-          socket.user = activeUser;
-        } catch (err) {
-          activeUser = null;
-        }
-      }
-
-      if (!activeUser) {
-        socket.emit('room-error', { message: 'Authentication required to join incident stream.' });
+      if (!Number.isInteger(parsedId) || parsedId <= 0) {
+        reply({ ok: false, error: 'Invalid incident ID.' });
         return;
       }
 
+      let activeUser = null;
+      if (payload && typeof payload === 'object' && payload.token) {
+        activeUser = await verifySocketUserFromToken(payload.token);
+      } else if (socket.user && socket.user.id) {
+        activeUser = await verifyActiveSocketUser(socket.user.id);
+      }
+
+      if (!activeUser) {
+        evictSocketFromPrivateRooms(socket);
+        const msg = 'Authentication required to join incident stream.';
+        socket.emit('room-error', { incidentId: parsedId, message: msg });
+        reply({ ok: false, error: msg });
+        return;
+      }
+
+      // If identity or role changed on an existing socket (e.g. token swap), evict stale private rooms first
+      if (socket.user && (Number(socket.user.id) !== Number(activeUser.id) || socket.user.role !== activeUser.role)) {
+        evictSocketFromPrivateRooms(socket);
+      }
+      socket.user = activeUser;
+      socket.join(`role:${activeUser.role}`);
+      socket.join(`user:${activeUser.id}`);
+
       const [rows] = await db.execute('SELECT id, reporter_id FROM incidents WHERE id = ?', [parsedId]);
-      if (!rows || rows.length === 0) return;
+      if (!rows || rows.length === 0) {
+        const msg = 'Incident not found.';
+        socket.emit('room-error', { incidentId: parsedId, message: msg });
+        reply({ ok: false, error: msg });
+        return;
+      }
 
       const isPrivileged = activeUser.role === 'Admin' || activeUser.role === 'Responder';
       const isOwner = Number(rows[0].reporter_id) === Number(activeUser.id);
       if (!isPrivileged && !isOwner) {
-        socket.emit('room-error', { message: 'Unauthorized to join this incident room.' });
+        const msg = 'Unauthorized to join this incident room.';
+        socket.emit('room-error', { incidentId: parsedId, message: msg });
+        reply({ ok: false, error: msg });
         return;
       }
 
       const roomName = `incident-${parsedId}`;
       socket.join(roomName);
       console.log(`Socket ${socket.id} joined incident room: ${parsedId}`);
+      socket.emit('room-joined', { incidentId: parsedId, room: roomName });
+      reply({ ok: true, incidentId: parsedId, room: roomName });
       // Notify others in the room that someone joined (useful for WebRTC renegotiation)
       socket.to(roomName).emit('viewer-joined', socket.id);
     } catch (err) {
       console.error('join-incident-room error:', err);
+      reply({ ok: false, error: 'Failed to join incident room.' });
     }
   });
 
-  // Relay WebRTC Offer from Viewer (Admin) to Broadcaster (Resident)
-  socket.on('webrtc-offer', (data) => {
-    if (!data || !data.incidentId) return;
-    const roomName = `incident-${data.incidentId}`;
-    if (!socket.rooms.has(roomName)) return;
-    socket.to(roomName).emit('webrtc-offer', { ...data, senderId: socket.id });
+  // Leave a specific incident room cleanly on unmount/navigation
+  socket.on('leave-incident-room', (payload, callback) => {
+    const incidentIdRaw = typeof payload === 'object' && payload !== null ? payload.incidentId : payload;
+    const parsedId = parseInt(incidentIdRaw, 10);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) {
+      if (typeof callback === 'function') callback({ ok: false });
+      return;
+    }
+    const roomName = `incident-${parsedId}`;
+    socket.leave(roomName);
+    if (typeof callback === 'function') callback({ ok: true, incidentId: parsedId });
   });
 
-  // Relay WebRTC Answer from Broadcaster (Resident) to Viewer (Admin)
-  socket.on('webrtc-answer', (data) => {
-    if (!data || !data.incidentId) return;
-    const roomName = `incident-${data.incidentId}`;
+  // Relay WebRTC Offer from Broadcaster to Viewer
+  socket.on('webrtc-offer', (data) => {
+    if (!socket.user || !data) return;
+    const parsedId = parseInt(data.incidentId, 10);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) return;
+    const roomName = `incident-${parsedId}`;
     if (!socket.rooms.has(roomName)) return;
-    socket.to(roomName).emit('webrtc-answer', { ...data, senderId: socket.id });
+    socket.to(roomName).emit('webrtc-offer', { ...data, incidentId: parsedId, senderId: socket.id });
+  });
+
+  // Relay WebRTC Answer from Viewer to Broadcaster
+  socket.on('webrtc-answer', (data) => {
+    if (!socket.user || !data) return;
+    const parsedId = parseInt(data.incidentId, 10);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) return;
+    const roomName = `incident-${parsedId}`;
+    if (!socket.rooms.has(roomName)) return;
+    socket.to(roomName).emit('webrtc-answer', { ...data, incidentId: parsedId, senderId: socket.id });
   });
 
   // Relay ICE Candidates
   socket.on('ice-candidate', (data) => {
-    if (!data || !data.incidentId) return;
-    const roomName = `incident-${data.incidentId}`;
+    if (!socket.user || !data) return;
+    const parsedId = parseInt(data.incidentId, 10);
+    if (!Number.isInteger(parsedId) || parsedId <= 0) return;
+    const roomName = `incident-${parsedId}`;
     if (!socket.rooms.has(roomName)) return;
-    socket.to(roomName).emit('ice-candidate', { ...data, senderId: socket.id });
+    socket.to(roomName).emit('ice-candidate', { ...data, incidentId: parsedId, senderId: socket.id });
   });
 
 

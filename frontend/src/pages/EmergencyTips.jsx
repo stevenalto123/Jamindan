@@ -23,7 +23,7 @@ const StepBox = ({ number, title, text }) => (
 );
 
 const KitItem = ({ icon: Icon, label }) => (
-  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px', backgroundColor: '#f8fafc', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
+  <div style={{ display: 'flex', alignItems: 'center', gap: '10px', padding: '12px', backgroundColor: 'var(--card-alt)', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
     <Icon size={18} color="var(--primary-color)" />
     <span style={{ fontSize: '13px', fontWeight: '600', color: 'var(--text-main)' }}>{label}</span>
   </div>
@@ -74,9 +74,9 @@ const EmergencyTips = () => {
       </div>
 
       {/* ─── EMERGENCY KIT ────────────────────────────────────────────────── */}
-      <div className="glass-card" style={{ padding: '24px', marginBottom: '32px', border: '1px solid #7f8c8d', borderLeft: '4px solid #7f8c8d' }}>
-        <h4 style={{ display: 'flex', alignItems: 'center', gap: '10px', color: '#34495e', margin: '0 0 12px 0', fontSize: '18px', fontWeight: '800' }}>
-          <BriefcaseMedical size={24} color="#7f8c8d" /> {t('kitEssentials') || '72-Hour Emergency Kit'}
+      <div className="glass-card" style={{ padding: '24px', marginBottom: '32px', border: '1px solid var(--border-color)', borderLeft: '4px solid var(--text-muted)' }}>
+        <h4 style={{ display: 'flex', alignItems: 'center', gap: '10px', color: 'var(--text-main)', margin: '0 0 12px 0', fontSize: '18px', fontWeight: '800' }}>
+          <BriefcaseMedical size={24} color="var(--text-light)" /> {t('kitEssentials') || '72-Hour Emergency Kit'}
         </h4>
         <p style={{ fontSize: '14px', color: 'var(--text-light)', marginBottom: '20px', lineHeight: '1.5' }}>
           {t('kitDesc') || 'Every household should have a grab-and-go bag ready. It should contain enough supplies to last your family for at least 72 hours (3 days).'}
@@ -110,7 +110,7 @@ const EmergencyTips = () => {
         </div>
 
         {/* Custom Tab Bar */}
-        <div className="scroll-hide" style={{ display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--border-color)', backgroundColor: '#f8fafc', padding: '0 10px' }}>
+        <div className="scroll-hide" style={{ display: 'flex', overflowX: 'auto', borderBottom: '1px solid var(--border-color)', backgroundColor: 'var(--card-alt)', padding: '0 10px' }}>
           {tabs.map((tab) => (
             <button 
               key={tab.id}

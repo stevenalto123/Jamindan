@@ -1,14 +1,24 @@
 const jwt = require('jsonwebtoken');
 const db = require('../config/db');
 
+const isInvalidProductionSecret = (secret) => !secret || secret === 'fallback_secret';
+
+if (process.env.NODE_ENV === 'production' && isInvalidProductionSecret((process.env.JWT_SECRET || '').trim())) {
+  throw new Error('[FATAL SECURITY ERROR] JWT_SECRET environment variable must be set to a strong secret in production.');
+}
+
 let warnedMissingSecret = false;
 const getJwtSecret = () => {
-  if (process.env.JWT_SECRET) return process.env.JWT_SECRET;
-  if (!warnedMissingSecret && process.env.NODE_ENV === 'production') {
-    warnedMissingSecret = true;
-    console.warn('[SECURITY WARNING] JWT_SECRET env var is not set; using fallback secret.');
+  const secret = (process.env.JWT_SECRET || '').trim();
+  if (process.env.NODE_ENV === 'production' && isInvalidProductionSecret(secret)) {
+    throw new Error('[FATAL SECURITY ERROR] JWT_SECRET environment variable must be set to a strong secret in production.');
   }
-  return 'fallback_secret';
+  if (secret) return secret;
+  if (!warnedMissingSecret) {
+    warnedMissingSecret = true;
+    console.warn('[DEV WARNING] JWT_SECRET env var is not set; using local development secret.');
+  }
+  return 'dev_only_local_jwt_secret';
 };
 
 const authRequired = async (req, res, next) => {

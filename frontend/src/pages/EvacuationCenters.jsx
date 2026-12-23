@@ -13,6 +13,7 @@ import {
 } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
 import { hapticTap } from '../utils/haptics';
+import { escapeHtml } from '../utils/escapeHtml';
 
 // Fix Leaflet icons in Vite
 delete L.Icon.Default.prototype._getIconUrl;
@@ -116,26 +117,36 @@ const EvacuationCenters = () => {
           setLocationError('');
         },
         () => {
-          axios.get('https://ipapi.co/json/')
+          fetch('https://ipapi.co/json/')
             .then(res => {
-              if (res.data && res.data.latitude && res.data.longitude) {
-                setUserLocation([res.data.latitude, res.data.longitude]);
+              if (!res.ok) throw new Error('ipapi request failed');
+              return res.json();
+            })
+            .then(data => {
+              if (data && Number.isFinite(Number(data.latitude)) && Number.isFinite(Number(data.longitude))) {
+                setUserLocation([Number(data.latitude), Number(data.longitude)]);
                 setLocationError('Using approximate Wi-Fi location since hardware GPS is disabled.');
               } else {
                 throw new Error('Invalid ipapi response');
               }
             })
             .catch(() => {
-              axios.get('https://ipinfo.io/json')
+              fetch('https://ipinfo.io/json')
                 .then(res2 => {
-                  if (res2.data && res2.data.loc) {
-                    const [lat, lng] = res2.data.loc.split(',').map(Number);
-                    setUserLocation([lat, lng]);
-                    setLocationError('Using approximate Wi-Fi location since hardware GPS is disabled.');
-                  } else {
-                    setLocationError(t('gpsDisabled') || 'Automatic GPS failed.');
-                    setUserLocation(null);
+                  if (!res2.ok) throw new Error('ipinfo request failed');
+                  return res2.json();
+                })
+                .then(data2 => {
+                  if (data2 && data2.loc) {
+                    const [lat, lng] = data2.loc.split(',').map(Number);
+                    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+                      setUserLocation([lat, lng]);
+                      setLocationError('Using approximate Wi-Fi location since hardware GPS is disabled.');
+                      return;
+                    }
                   }
+                  setLocationError(t('gpsDisabled') || 'Automatic GPS failed.');
+                  setUserLocation(null);
                 })
                 .catch(() => {
                   setLocationError(t('gpsDisabled') || 'Automatic GPS failed.');
@@ -167,8 +178,7 @@ const EvacuationCenters = () => {
 
     if (!mapInstance.current) {
       mapInstance.current = L.map(mapRef.current, {
-        fullscreenControl: true,
-        fullscreenControlOptions: { position: 'topleft', pseudoFullscreen: true },
+        fullscreenControl: false,
         attributionControl: false
       }).setView(JamindanCenter, 13);
 
@@ -182,7 +192,8 @@ const EvacuationCenters = () => {
 
     centers.forEach(center => {
       if (center.latitude && center.longitude) {
-        const occupancyRate = center.capacity > 0 ? ((center.current_headcount / center.capacity) * 100).toFixed(0) : 0;
+        const safeHeadcount = Number(center.current_headcount) || 0;
+        const occupancyRate = center.capacity > 0 ? ((safeHeadcount / center.capacity) * 100).toFixed(0) : 0;
 
         let markerColor = '#10b981';
         if (center.status === 'Closed') markerColor = '#64748b';
@@ -198,13 +209,13 @@ const EvacuationCenters = () => {
 
         const popupContent = `
           <div style="font-family: var(--font-sans); min-width: 180px; padding: 4px;">
-            <h4 style="margin: 0 0 6px 0; font-weight: 800; color: #1e293b; font-size: 14px;">${center.name}</h4>
-            <p style="margin: 0 0 8px 0; font-size: 12px; color: #475569; line-height: 1.4;">📍 ${center.location}</p>
+            <h4 style="margin: 0 0 6px 0; font-weight: 800; color: #1e293b; font-size: 14px;">${escapeHtml(center.name)}</h4>
+            <p style="margin: 0 0 8px 0; font-size: 12px; color: #475569; line-height: 1.4;">📍 ${escapeHtml(center.location)}</p>
             <div style="display: flex; justify-content: space-between; font-size: 12px; margin-bottom: 6px; padding-bottom: 6px; border-bottom: 1px solid #e2e8f0; color: #334155;">
-              <span>${t('status')}: <strong>${t('status' + center.status) || center.status}</strong></span>
-              <span>${t('occupancy')}: <strong>${occupancyRate}%</strong></span>
+              <span>${escapeHtml(t('status'))}: <strong>${escapeHtml(t('status' + center.status) || center.status)}</strong></span>
+              <span>${escapeHtml(t('occupancy'))}: <strong>${escapeHtml(occupancyRate)}%</strong></span>
             </div>
-            <div style="font-size: 11px; color: #64748b; font-weight: 600;">${t('capacity')}: ${center.current_headcount} / ${center.capacity}</div>
+            <div style="font-size: 11px; color: #64748b; font-weight: 600;">${escapeHtml(t('capacity'))}: ${escapeHtml(center.current_headcount ?? 0)} / ${escapeHtml(center.capacity ?? 0)}</div>
           </div>
         `;
 
@@ -231,7 +242,7 @@ const EvacuationCenters = () => {
 
       userMarkerRef.current = L.marker(userLocation, { icon: userIcon, zIndexOffset: 1000 })
         .addTo(mapInstance.current)
-        .bindPopup(`<div style="font-family: var(--font-sans); font-weight: bold;">${t('youAreHere')}</div>`);
+        .bindPopup(`<div style="font-family: var(--font-sans); font-weight: bold;">${escapeHtml(t('youAreHere'))}</div>`);
     }
   }, [centers, loading, showForm, userLocation]);
 
@@ -299,7 +310,12 @@ const EvacuationCenters = () => {
 
   const handleCenterSelect = async (center) => {
     if (center.status === 'Closed') {
-      alert('This evacuation center is currently closed.');
+      // Non-blocking focus on closed shelter pin so users see its status popup without a blocking alert()
+      if (center.latitude && center.longitude && mapInstance.current) {
+        mapInstance.current.setView([parseFloat(center.latitude), parseFloat(center.longitude)], 14);
+        const marker = markersRef.current[center.id];
+        if (marker) marker.openPopup();
+      }
       return;
     }
 
@@ -387,6 +403,13 @@ const EvacuationCenters = () => {
         mapInstance.current.invalidateSize();
       }, 300);
     }
+    const handleEsc = (e) => {
+      if (e.key === 'Escape' && isFullScreen) {
+        setIsFullScreen(false);
+      }
+    };
+    document.addEventListener('keydown', handleEsc);
+    return () => document.removeEventListener('keydown', handleEsc);
   }, [isFullScreen]);
 
   const handleFormChange = (e) => {
@@ -411,13 +434,13 @@ const EvacuationCenters = () => {
     setIsEditing(true);
     setCurrentId(center.id);
     setFormData({
-      name: center.name,
-      location: center.location,
-      capacity: center.capacity.toString(),
-      currentHeadcount: center.current_headcount.toString(),
-      status: center.status,
-      latitude: center.latitude ? center.latitude.toString() : '',
-      longitude: center.longitude ? center.longitude.toString() : ''
+      name: center.name || '',
+      location: center.location || '',
+      capacity: (center.capacity ?? '').toString(),
+      currentHeadcount: (center.current_headcount ?? 0).toString(),
+      status: center.status || 'Closed',
+      latitude: center.latitude != null ? center.latitude.toString() : '',
+      longitude: center.longitude != null ? center.longitude.toString() : ''
     });
     setShowForm(true);
     if (center.latitude && center.longitude && mapInstance.current) {
@@ -437,16 +460,20 @@ const EvacuationCenters = () => {
     setSuccess('');
     setError('');
 
+    const parsedHeadcount =
+      currentHeadcount !== '' && currentHeadcount !== null && currentHeadcount !== undefined && Number.isFinite(parseInt(currentHeadcount, 10))
+        ? Math.max(0, parseInt(currentHeadcount, 10))
+        : 0;
+
     const payload = {
       name,
       location,
-      capacity: parseInt(capacity),
-      current_headcount: parseInt(currentHeadcount),
+      capacity: parseInt(capacity, 10),
+      current_headcount: parsedHeadcount,
       status,
       latitude: latitude ? parseFloat(latitude) : null,
       longitude: longitude ? parseFloat(longitude) : null
     };
-
 
     try {
       if (isEditing) {
@@ -667,15 +694,15 @@ const EvacuationCenters = () => {
         {/* Left Column: Map + Advisory */}
         <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
           <div 
-            className="evac-map-container"
+            className={`evac-map-container ${isFullScreen ? 'evac-map-fullscreen' : ''}`}
             style={{
             ...(isFullScreen ? {
               position: 'fixed',
               top: 0,
               left: 0,
               width: '100vw',
-              height: '100vh',
-              zIndex: 9999,
+              height: '100dvh',
+              zIndex: 99999,
               borderRadius: 0,
               border: 'none',
             } : {
@@ -869,7 +896,6 @@ const EvacuationCenters = () => {
                       cursor: 'pointer',
                       boxShadow: '0 2px 6px rgba(239, 68, 68, 0.4)'
                     }}
-
                   >
                     <X size={16} />
                   </button>
@@ -934,12 +960,10 @@ const EvacuationCenters = () => {
                   </div>
                 </div>
 
-                {isEditing && (
-                  <div className="form-group" style={{ margin: 0 }}>
-                    <label className="form-label">{t('currentHeadcount')}</label>
-                    <input type="number" name="currentHeadcount" className="form-input" value={formData.currentHeadcount} onChange={handleFormChange} min="0" />
-                  </div>
-                )}
+                <div className="form-group" style={{ margin: 0 }}>
+                  <label className="form-label">{t('currentHeadcount') || 'Current Headcount'}</label>
+                  <input type="number" name="currentHeadcount" className="form-input" value={formData.currentHeadcount} onChange={handleFormChange} min="0" />
+                </div>
 
                 <div style={{ display: 'grid', gridTemplateColumns: isMobile ? '1fr' : '1fr 1fr', gap: '12px', padding: '12px', backgroundColor: 'var(--card-alt)', border: '1px solid var(--border-color)', borderRadius: '8px' }}>
                   <div className="form-group" style={{ margin: 0 }}>
@@ -969,7 +993,8 @@ const EvacuationCenters = () => {
               ) : (
                 <div style={{ display: 'flex', flexDirection: 'column', gap: '12px', maxHeight: '535px', overflowY: 'auto', paddingRight: '2px' }}>
                   {filteredCenters.map(center => {
-                    const occupancyRate = center.capacity > 0 ? ((center.current_headcount / center.capacity) * 100).toFixed(0) : 0;
+                    const safeHeadcount = Number(center.current_headcount) || 0;
+                    const occupancyRate = center.capacity > 0 ? ((safeHeadcount / center.capacity) * 100).toFixed(0) : 0;
                     const meta = getStatusMeta(center.status, occupancyRate);
                     const isClosed = center.status === 'Closed';
 
@@ -1068,7 +1093,7 @@ const EvacuationCenters = () => {
                           <div style={{ backgroundColor: 'var(--card-alt)', border: '1px solid var(--border-color)', padding: '10px 12px', borderRadius: '8px' }}>
                             <div style={{ display: 'flex', justifyContent: 'space-between', fontSize: '12px', color: 'var(--text-light)', marginBottom: '6px' }}>
                               <span style={{ display: 'flex', alignItems: 'center', gap: '5px' }}><Users size={13} /> {t('capacityOccupancy')}</span>
-                              <span style={{ fontWeight: '700', color: meta.color }}>{center.current_headcount} / {center.capacity} ({occupancyRate}%)</span>
+                              <span style={{ fontWeight: '700', color: meta.color }}>{safeHeadcount} / {center.capacity} ({occupancyRate}%)</span>
                             </div>
                             <div style={{ width: '100%', height: '6px', backgroundColor: 'var(--border-color)', borderRadius: '4px', overflow: 'hidden' }}>
                               <div style={{ width: `${Math.min(occupancyRate, 100)}%`, height: '100%', backgroundColor: meta.color, transition: 'width 0.4s ease' }} />

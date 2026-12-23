@@ -1,7 +1,7 @@
 import React, { useState, useEffect, useRef } from 'react';
 import { useLocation } from 'react-router-dom';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 
 // Safely parse initial broadcast from URL or storage
@@ -16,7 +16,7 @@ const JAMINDAN_BARANGAYS = [
 
 const matchesBarangayInText = (text, brgy) => {
   if (!text || !brgy) return false;
-  const clean = brgy.trim().replace(/^Barangay\s+/i, '').trim();
+  const clean = brgy.trim().replace(/^Barangay\s+/i, '').replace(/^Brgy\.?\s*/i, '').trim();
   if (!clean) return false;
   const escaped = clean.replace(/[-/\\^$*+?.()|[\]{}]/g, '\\$&');
   const regex = new RegExp(`(^|\\b|\\W)${escaped}(\\b|\\W|$)`, 'i');
@@ -103,6 +103,7 @@ const EmergencyBroadcastHandler = () => {
   const [isAudioActive, setIsAudioActive] = useState(false);
   const location = useLocation();
   const { user, loading: authLoading } = useAuth();
+  const { socket } = useSocket();
   const sirenRef = useRef(null);
   const chimeRef = useRef(null);
 
@@ -342,14 +343,20 @@ const EmergencyBroadcastHandler = () => {
   // Universal pre-warm of siren and chime audio elements on first user interaction
   useEffect(() => {
     const prewarmMedia = () => {
+      // Never pause or mute an already-playing broadcast alarm
+      if (window.isBroadcastActive) return;
       [sirenRef.current, chimeRef.current].forEach(el => {
-        if (el) {
+        if (el && el.paused) {
           el.volume = 0.001;
           el.play().then(() => {
-            el.pause();
-            el.currentTime = 0;
+            if (!window.isBroadcastActive) {
+              el.pause();
+              el.currentTime = 0;
+            }
             el.volume = 1.0;
-          }).catch(() => {});
+          }).catch(() => {
+            el.volume = 1.0;
+          });
         }
       });
     };
@@ -382,11 +389,12 @@ const EmergencyBroadcastHandler = () => {
 
   // Check backend active broadcast or listen to real-time socket events
   useEffect(() => {
-    // Wait for auth to resolve and require an authenticated non-Admin session before opening listeners
-    if (authLoading || !user) {
-      if (!user) {
-        setActiveBroadcast(null);
-      }
+    // Wait for AuthContext loading === false before evaluating or clearing push notification state
+    if (authLoading) {
+      return;
+    }
+    if (!user) {
+      setActiveBroadcast(null);
       return;
     }
 
@@ -398,7 +406,6 @@ const EmergencyBroadcastHandler = () => {
 
     const checkActiveBroadcast = async () => {
       try {
-
         const res = await axios.get('/api/notifications/active-broadcast');
         if (res.data?.active && res.data.broadcast) {
           const b = res.data.broadcast;
@@ -419,6 +426,8 @@ const EmergencyBroadcastHandler = () => {
             target_area: b.target_area || 'Municipality of Jamindan (All Barangays)',
             timestamp: b.created_at
           });
+        } else {
+          setActiveBroadcast(prev => (prev && !prev.isPreview ? null : prev));
         }
       } catch (err) {
         console.warn('Failed to check active broadcast:', err);
@@ -428,10 +437,13 @@ const EmergencyBroadcastHandler = () => {
     checkActiveBroadcast();
     window.addEventListener('focus', checkActiveBroadcast);
 
-    // Authenticated Socket.io real-time broadcast listener
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
+    if (!socket) {
+      return () => {
+        window.removeEventListener('focus', checkActiveBroadcast);
+      };
+    }
 
-    socket.on('new-broadcast', (data) => {
+    const handleNewBroadcast = (data) => {
       const broadcastId = data.id || ('live_' + Date.now());
       if (localStorage.getItem('dismissed_broadcast_' + broadcastId) === 'true') {
         return;
@@ -450,22 +462,25 @@ const EmergencyBroadcastHandler = () => {
         target_area: data.target_area || 'Municipality of Jamindan (All Barangays)',
         timestamp: data.created_at || new Date().toISOString()
       });
-    });
+    };
 
-    // Listen for broadcast stand-down / cancellation across all clients
-    socket.on('broadcast-cancelled', () => {
+    const handleBroadcastCancelled = () => {
       if (window.stopBroadcastAudio) {
         window.stopBroadcastAudio();
       }
       setIsAudioActive(false);
       setActiveBroadcast(null);
-    });
+    };
+
+    socket.on('new-broadcast', handleNewBroadcast);
+    socket.on('broadcast-cancelled', handleBroadcastCancelled);
 
     return () => {
       window.removeEventListener('focus', checkActiveBroadcast);
-      socket.disconnect();
+      socket.off('new-broadcast', handleNewBroadcast);
+      socket.off('broadcast-cancelled', handleBroadcastCancelled);
     };
-  }, [user?.id, user?.role, user?.barangay, authLoading]);
+  }, [user?.id, user?.role, user?.barangay, authLoading, socket]);
 
   // If user profile loads or changes and they are not targeted, ensure active alert closes
   useEffect(() => {
@@ -588,6 +603,8 @@ const EmergencyBroadcastHandler = () => {
               style={{
                 maxWidth: '490px',
                 width: '100%',
+                maxHeight: '90dvh',
+                overflowY: 'auto',
                 backgroundColor: 'var(--card-bg, #ffffff)',
                 borderRadius: '24px',
                 padding: '28px 24px',
@@ -733,9 +750,9 @@ const EmergencyBroadcastHandler = () => {
                 </div>
               )}
 
-              {/* Big Acknowledge / Silence Siren Button + Quick "I Am Safe" Check-In */}
+              {/* Big Acknowledge / Silence Siren Button + Quick "I Am Safe" Check-In (Residents Only) */}
               <div style={{ display: 'flex', flexDirection: 'column', gap: '8px', width: '100%', marginTop: '4px' }}>
-                {user && !activeBroadcast.isPreview && (
+                {user?.role === 'Resident' && !activeBroadcast.isPreview && (
                   <button
                     onClick={async (e) => {
                       e.stopPropagation();

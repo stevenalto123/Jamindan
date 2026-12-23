@@ -22,9 +22,13 @@ const buildFilterConditions = (query, tableAlias = 'i') => {
     conditions.push(`DATE(${tableAlias}.created_at) <= DATE(?)`);
     params.push(endDate);
   } else if (period === 'today') {
+    // Use exact PST (+08:00) day boundaries converted to UTC timestamps so 00:00-07:59 PST is never missed
     const todayPst = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Manila' });
-    conditions.push(`DATE(${tableAlias}.created_at) = ?`);
-    params.push(todayPst);
+    const startUtc = new Date(`${todayPst}T00:00:00+08:00`);
+    const endUtc = new Date(startUtc.getTime() + 24 * 60 * 60 * 1000);
+    const toMysqlUtc = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
+    conditions.push(`${tableAlias}.created_at >= ? AND ${tableAlias}.created_at < ?`);
+    params.push(toMysqlUtc(startUtc), toMysqlUtc(endUtc));
   } else if (period === 'week') {
     conditions.push(`${tableAlias}.created_at >= DATE_SUB(NOW(), INTERVAL 7 DAY)`);
   } else if (period === 'month') {
@@ -169,10 +173,15 @@ router.get('/reports/master-log', async (req, res) => {
 
     const [rows] = await db.query(query, params);
     const criticalKeywords = /(unconscious|bleeding|fire|trapped|armed|heart attack|stroke|not breathing|critical|severe|gun|knife|suicide|explosion)/i;
-    const processedRows = rows.map(r => ({
-      ...r,
-      priority: (r.description && criticalKeywords.test(r.description)) ? 'CRITICAL' : 'Normal'
-    }));
+    const closedStatuses = new Set(['Resolved', 'False Alarm']);
+    const processedRows = rows.map(r => {
+      const isClosed = closedStatuses.has(r.status);
+      const isCritical = !isClosed && Boolean(r.description && criticalKeywords.test(r.description));
+      return {
+        ...r,
+        priority: isCritical ? 'CRITICAL' : 'Normal'
+      };
+    });
     return res.json({ reports: processedRows, count: processedRows.length });
   } catch (error) {
     console.error('Master log report error:', error);

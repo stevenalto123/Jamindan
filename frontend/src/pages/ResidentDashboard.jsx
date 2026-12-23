@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { io } from 'socket.io-client';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { useLanguage } from '../context/LanguageContext';
 import { Shield, Flame, HeartPulse, ShieldCheck, AlertTriangle, X } from 'lucide-react';
@@ -10,6 +10,7 @@ import { hapticEmergency, hapticSuccess, hapticTap } from '../utils/haptics';
 
 const ResidentDashboard = () => {
   const { user } = useAuth();
+  const { socket } = useSocket();
   const { t } = useLanguage();
   const [stats, setStats] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -19,8 +20,8 @@ const ResidentDashboard = () => {
   const [showAssistanceConfirm, setShowAssistanceConfirm] = useState(false);
   const navigate = useNavigate();
 
-  const handleQuickCall = async (e, agencyName, number, category) => {
-    e.preventDefault();
+  const handleQuickCall = (agencyName, number, category) => {
+    // Do NOT preventDefault or await network calls — let native <a href="tel:..."> dial immediately
     hapticEmergency();
     const newRecent = { id: agencyName, agency_name: agencyName, contact_number: number, category: category };
     try {
@@ -29,15 +30,23 @@ const ResidentDashboard = () => {
       const filtered = Array.isArray(prev) ? prev.filter(h => h.id !== newRecent.id) : [];
       const updated = [newRecent, ...filtered].slice(0, 3);
       localStorage.setItem('recentHotlines', JSON.stringify(updated));
-    } catch (e) {
+    } catch (storageErr) {
       // Ignore corrupt cache or restricted storage
     }
     try {
-      await axios.post('/api/emergency/hotlines/log', { hotline_name: agencyName, hotline_number: number });
+      const baseUrl = (axios.defaults.baseURL || '').replace(/\/+$/, '');
+      const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      fetch(`${baseUrl}/api/emergency/hotlines/log`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ hotline_name: agencyName, hotline_number: number }),
+        keepalive: true
+      }).catch(() => {});
     } catch (err) {
-      console.warn("Failed to log call intent", err);
+      // Non-blocking telemetry
     }
-    window.location.href = `tel:${number}`;
   };
 
   const fetchStats = async () => {
@@ -65,24 +74,30 @@ const ResidentDashboard = () => {
     fetchStats();
     fetchCheckin();
     const interval = setInterval(fetchStats, 3000);
+    return () => clearInterval(interval);
+  }, []);
 
-    const socketUrl = axios.defaults.baseURL || '';
-    const socket = io(socketUrl, { transports: ['websocket', 'polling'] });
-    socket.on('safety-checkin-mode-changed', (msg) => {
+  useEffect(() => {
+    if (!socket) return;
+
+    const handleModeChanged = (msg) => {
       if (msg && typeof msg.active === 'boolean') {
         setIsCheckinActive(msg.active);
       }
       fetchCheckin();
-    });
-    socket.on('safety-checkin-updated', () => {
+    };
+    const handleCheckinUpdated = () => {
       fetchCheckin();
-    });
+    };
+
+    socket.on('safety-checkin-mode-changed', handleModeChanged);
+    socket.on('safety-checkin-updated', handleCheckinUpdated);
 
     return () => {
-      clearInterval(interval);
-      socket.disconnect();
+      socket.off('safety-checkin-mode-changed', handleModeChanged);
+      socket.off('safety-checkin-updated', handleCheckinUpdated);
     };
-  }, []);
+  }, [socket]);
 
   const handleSafetyCheckIn = async (statusLabel) => {
     setCheckingIn(true);
@@ -108,7 +123,7 @@ const ResidentDashboard = () => {
       
       {/* Premium Quick-Dial Action Bar */}
       <div style={{ display: 'flex', gap: '10px', marginBottom: '20px', marginTop: '20px' }}>
-        <a href="tel:09485224345" onClick={(e) => handleQuickCall(e, 'Jamindan MDRRMO Operations', '09485224345', 'Rescue')} style={{ flex: 1, textDecoration: 'none' }}>
+        <a href="tel:09485224345" onClick={() => handleQuickCall('Jamindan MDRRMO Operations', '09485224345', 'Rescue')} style={{ flex: 1, textDecoration: 'none' }}>
           <div className="glass-card" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', backgroundColor: 'rgba(59, 130, 246, 0.1)' }}>
             <div style={{ padding: '8px', backgroundColor: '#2563eb', borderRadius: '50%', color: 'white' }}>
               <Shield size={20} />
@@ -116,7 +131,7 @@ const ResidentDashboard = () => {
             <span style={{ fontSize: '12px', fontWeight: '700', color: '#1d4ed8' }}>MDRRMO</span>
           </div>
         </a>
-        <a href="tel:09106964585" onClick={(e) => handleQuickCall(e, 'Jamindan Fire Station (BFP)', '09106964585', 'Fire')} style={{ flex: 1, textDecoration: 'none' }}>
+        <a href="tel:09106964585" onClick={() => handleQuickCall('Jamindan Fire Station (BFP)', '09106964585', 'Fire')} style={{ flex: 1, textDecoration: 'none' }}>
           <div className="glass-card" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', backgroundColor: 'rgba(230, 126, 34, 0.1)' }}>
             <div style={{ padding: '8px', backgroundColor: '#ea580c', borderRadius: '50%', color: 'white' }}>
               <Flame size={20} />
@@ -124,7 +139,7 @@ const ResidentDashboard = () => {
             <span style={{ fontSize: '12px', fontWeight: '700', color: '#c2410c' }}>BFP Fire</span>
           </div>
         </a>
-        <a href="tel:09304562011" onClick={(e) => handleQuickCall(e, 'Jamindan RHU / EMS', '09304562011', 'Medical')} style={{ flex: 1, textDecoration: 'none' }}>
+        <a href="tel:09304562011" onClick={() => handleQuickCall('Jamindan RHU / EMS', '09304562011', 'Medical')} style={{ flex: 1, textDecoration: 'none' }}>
           <div className="glass-card" style={{ padding: '12px 10px', display: 'flex', flexDirection: 'column', alignItems: 'center', gap: '5px', backgroundColor: 'rgba(16, 185, 129, 0.1)' }}>
             <div style={{ padding: '8px', backgroundColor: '#059669', borderRadius: '50%', color: 'white' }}>
               <HeartPulse size={20} />

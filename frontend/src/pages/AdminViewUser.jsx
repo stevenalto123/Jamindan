@@ -75,7 +75,7 @@ const AdminViewUser = () => {
       case 'Admin': return <span style={{ background: '#dbeafe', color: '#1e40af', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>Admin</span>;
       case 'Responder': return <span style={{ background: '#ffedd5', color: '#c2410c', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>Responder {agency ? `(${agency})` : ''}</span>;
       case 'Resident': return <span style={{ background: '#dcfce7', color: '#166534', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>Resident</span>;
-      default: return <span style={{ background: '#f1f5f9', color: '#475569', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>{role}</span>;
+      default: return <span style={{ background: 'var(--card-alt)', color: 'var(--text-light)', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>{role}</span>;
     }
   };
 
@@ -88,8 +88,8 @@ const AdminViewUser = () => {
       case 'In Progress':
       case 'On Scene': return <span style={{ background: '#e0e7ff', color: '#4338ca', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>{status}</span>;
       case 'Resolved': return <span style={{ background: '#dcfce7', color: '#15803d', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>Resolved</span>;
-      case 'False Alarm': return <span style={{ background: '#f1f5f9', color: '#64748b', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>False Alarm</span>;
-      default: return <span style={{ background: '#f1f5f9', color: '#475569', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>{status}</span>;
+      case 'False Alarm': return <span style={{ background: 'var(--card-alt)', color: 'var(--text-light)', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>False Alarm</span>;
+      default: return <span style={{ background: 'var(--card-alt)', color: 'var(--text-light)', padding: '4px 10px', borderRadius: '8px', fontSize: '12px', fontWeight: '700' }}>{status}</span>;
     }
   };
 
@@ -227,13 +227,13 @@ const AdminViewUser = () => {
             <div style={{ textAlign: 'center' }}>
               {profile.avatar ? (
                 <img 
-                  src={profile.avatar.startsWith('http') ? profile.avatar : `https://jamindan.onrender.com${profile.avatar}`} 
+                  src={(profile.avatar.startsWith('http') || profile.avatar.startsWith('data:')) ? profile.avatar : `https://jamindan.onrender.com${profile.avatar}`} 
                   alt="Avatar" 
-                  style={{ width: isMobile ? '90px' : '120px', height: isMobile ? '90px' : '120px', borderRadius: '50%', objectFit: 'cover', marginBottom: '14px', border: '4px solid #f1f5f9' }} 
+                  style={{ width: isMobile ? '90px' : '120px', height: isMobile ? '90px' : '120px', borderRadius: '50%', objectFit: 'cover', marginBottom: '14px', border: '4px solid var(--border-color)' }} 
                 />
               ) : (
-                <div style={{ width: isMobile ? '90px' : '120px', height: isMobile ? '90px' : '120px', borderRadius: '50%', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 14px', border: '4px solid #e2e8f0' }}>
-                  <User size={isMobile ? 38 : 48} color="#94a3b8" />
+                <div style={{ width: isMobile ? '90px' : '120px', height: isMobile ? '90px' : '120px', borderRadius: '50%', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 14px', border: '4px solid var(--border-color)' }}>
+                  <User size={isMobile ? 38 : 48} color="var(--text-muted)" />
                 </div>
               )}
               <h2 style={{ margin: '0 0 6px 0', color: 'var(--text-main)', fontSize: isMobile ? '20px' : '22px', fontWeight: '800' }}>{profile.full_name}</h2>
@@ -254,7 +254,7 @@ const AdminViewUser = () => {
             {/* Contact & Location Info */}
             <div style={{ display: 'flex', flexDirection: 'column', gap: '14px' }}>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--text-main)' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
+                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
                   <User size={18} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -266,7 +266,7 @@ const AdminViewUser = () => {
               </div>
               
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--text-main)' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
+                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
                   <Phone size={18} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -276,7 +276,7 @@ const AdminViewUser = () => {
               </div>
               {profile.email && (
                 <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--text-main)' }}>
-                  <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
+                  <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
                     <Mail size={18} />
                   </div>
                   <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -286,7 +286,7 @@ const AdminViewUser = () => {
                 </div>
               )}
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--text-main)' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
+                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
                   <MapPin size={18} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -295,7 +295,7 @@ const AdminViewUser = () => {
                 </div>
               </div>
               <div style={{ display: 'flex', alignItems: 'center', gap: '12px', color: 'var(--text-main)' }}>
-                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: '#f1f5f9', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
+                <div style={{ width: '36px', height: '36px', borderRadius: '10px', background: 'var(--card-alt)', display: 'flex', alignItems: 'center', justifyContent: 'center', color: 'var(--primary-color)', flexShrink: 0 }}>
                   <Calendar size={18} />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column' }}>
@@ -323,20 +323,20 @@ const AdminViewUser = () => {
                   {profile.allergies && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <span style={{ color: 'var(--text-light)', fontSize: '13px', fontWeight: '600' }}>Allergies</span>
-                      <span style={{ fontWeight: '600', color: 'var(--text-main)', fontSize: '14px', background: '#f1f5f9', padding: '8px', borderRadius: '8px' }}>{profile.allergies}</span>
+                      <span style={{ fontWeight: '600', color: 'var(--text-main)', fontSize: '14px', background: 'var(--card-alt)', padding: '8px', borderRadius: '8px' }}>{profile.allergies}</span>
                     </div>
                   )}
                   {profile.medical_conditions && (
                     <div style={{ display: 'flex', flexDirection: 'column', gap: '4px' }}>
                       <span style={{ color: 'var(--text-light)', fontSize: '13px', fontWeight: '600' }}>Medical Conditions</span>
-                      <span style={{ fontWeight: '600', color: 'var(--text-main)', fontSize: '14px', background: '#f1f5f9', padding: '8px', borderRadius: '8px' }}>{profile.medical_conditions}</span>
+                      <span style={{ fontWeight: '600', color: 'var(--text-main)', fontSize: '14px', background: 'var(--card-alt)', padding: '8px', borderRadius: '8px' }}>{profile.medical_conditions}</span>
                     </div>
                   )}
                   {profile.emergency_contact_name && (
-                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', background: '#fffbeb', border: '1px solid #fef3c7', padding: '12px', borderRadius: '8px' }}>
-                      <span style={{ color: '#92400e', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase' }}>Emergency Contact</span>
-                      <span style={{ fontWeight: '700', color: '#92400e', fontSize: '15px' }}>{profile.emergency_contact_name}</span>
-                      <span style={{ fontWeight: '600', color: '#b45309', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}><Phone size={14}/> {profile.emergency_contact_phone}</span>
+                    <div style={{ display: 'flex', flexDirection: 'column', gap: '4px', background: 'rgba(245, 158, 11, 0.1)', border: '1px solid rgba(245, 158, 11, 0.35)', padding: '12px', borderRadius: '8px' }}>
+                      <span style={{ color: 'var(--text-light)', fontSize: '12px', fontWeight: '700', textTransform: 'uppercase' }}>Emergency Contact</span>
+                      <span style={{ fontWeight: '700', color: 'var(--text-main)', fontSize: '15px' }}>{profile.emergency_contact_name}</span>
+                      <span style={{ fontWeight: '600', color: 'var(--primary-color)', fontSize: '14px', display: 'flex', alignItems: 'center', gap: '6px' }}><Phone size={14}/> {profile.emergency_contact_phone}</span>
                     </div>
                   )}
                 </div>
@@ -353,7 +353,7 @@ const AdminViewUser = () => {
                   </h4>
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '8px' }}>
                     {household.map((member) => (
-                      <div key={member.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: '#f8fafc', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
+                      <div key={member.id} style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--card-alt)', padding: '10px 12px', borderRadius: '8px', border: '1px solid var(--border-color)' }}>
                         <div style={{ display: 'flex', flexDirection: 'column' }}>
                           <span style={{ fontWeight: '700', color: 'var(--text-main)', fontSize: '14px' }}>{member.full_name}</span>
                           {member.medical_notes && (
@@ -384,7 +384,7 @@ const AdminViewUser = () => {
                       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <span style={{ fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>Valid ID ({profile.id_type || 'N/A'})</span>
                         <div 
-                          style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid #e2e8f0', cursor: 'zoom-in', position: 'relative' }}
+                          style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid var(--border-color)', cursor: 'zoom-in', position: 'relative' }}
                           onClick={() => setViewImage(profile.id_photo_path.startsWith('http') ? profile.id_photo_path : `https://jamindan.onrender.com${profile.id_photo_path}`)}
                         >
                           <img 
@@ -400,7 +400,7 @@ const AdminViewUser = () => {
                       <div style={{ flex: 1, display: 'flex', flexDirection: 'column', gap: '6px' }}>
                         <span style={{ fontSize: '12px', color: 'var(--text-light)', fontWeight: '600' }}>Live Selfie</span>
                         <div 
-                          style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid #e2e8f0', cursor: 'zoom-in', position: 'relative' }}
+                          style={{ width: '100%', height: isMobile ? '140px' : '100px', borderRadius: '10px', overflow: 'hidden', border: '2px solid var(--border-color)', cursor: 'zoom-in', position: 'relative' }}
                           onClick={() => setViewImage(profile.selfie_photo_path.startsWith('http') ? profile.selfie_photo_path : `https://jamindan.onrender.com${profile.selfie_photo_path}`)}
                         >
                           <img 
@@ -426,7 +426,7 @@ const AdminViewUser = () => {
             {/* Stats row */}
             <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: isMobile ? '12px' : '24px' }}>
               <div style={{ background: 'var(--card-bg)', borderRadius: '16px', boxShadow: '0 4px 24px rgba(0,0,0,0.06)', border: '1px solid var(--border-color)', padding: isMobile ? '16px 12px' : '24px', display: 'flex', alignItems: 'center', gap: isMobile ? '12px' : '20px' }}>
-                <div style={{ background: '#eff6ff', width: isMobile ? '44px' : '56px', height: isMobile ? '44px' : '56px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <div style={{ background: 'rgba(59, 130, 246, 0.14)', width: isMobile ? '44px' : '56px', height: isMobile ? '44px' : '56px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                   <Activity size={isMobile ? 22 : 28} color="#3b82f6" />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -438,7 +438,7 @@ const AdminViewUser = () => {
               </div>
               
               <div style={{ background: 'var(--card-bg)', borderRadius: '16px', boxShadow: '0 4px 24px rgba(0,0,0,0.06)', border: '1px solid var(--border-color)', padding: isMobile ? '16px 12px' : '24px', display: 'flex', alignItems: 'center', gap: isMobile ? '12px' : '20px' }}>
-                <div style={{ background: '#f0fdf4', width: isMobile ? '44px' : '56px', height: isMobile ? '44px' : '56px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
+                <div style={{ background: 'rgba(34, 197, 94, 0.14)', width: isMobile ? '44px' : '56px', height: isMobile ? '44px' : '56px', borderRadius: '14px', display: 'flex', alignItems: 'center', justifyContent: 'center', flexShrink: 0 }}>
                   <CheckCircle size={isMobile ? 22 : 28} color="#22c55e" />
                 </div>
                 <div style={{ display: 'flex', flexDirection: 'column', minWidth: 0 }}>
@@ -473,7 +473,7 @@ const AdminViewUser = () => {
                     </thead>
                     <tbody>
                       {incidents.map(inc => (
-                        <tr key={inc.id} style={{ background: '#f8fafc', transition: 'background 0.2s' }} onMouseOver={e => e.currentTarget.style.background = '#f1f5f9'} onMouseOut={e => e.currentTarget.style.background = '#f8fafc'}>
+                        <tr key={inc.id} style={{ background: 'var(--card-alt)', transition: 'background 0.2s' }} onMouseOver={e => e.currentTarget.style.background = 'var(--bg-color)'} onMouseOut={e => e.currentTarget.style.background = 'var(--card-alt)'}>
                           <td style={{ padding: isMobile ? '12px 10px' : '16px', borderRadius: '12px 0 0 12px', fontSize: isMobile ? '12px' : '14px', fontWeight: '600', color: 'var(--text-main)', whiteSpace: 'nowrap' }}>
                             {new Date(inc.created_at).toLocaleDateString(undefined, { month: 'short', day: 'numeric', year: 'numeric' })}
                           </td>

@@ -58,8 +58,27 @@ router.get('/stats', requireRole(['Admin', 'Responder']), async (req, res) => {
     let recentIncidentsParams = [];
 
     if (req.user.role === 'Responder') {
-      recentIncidentsQuery += ` WHERE i.responder_id = ? `;
-      recentIncidentsParams.push(req.user.id);
+      // Match incidentRoutes.js Responder visibility: primary dispatches, backup co-dispatches, and active agency incidents
+      if (req.user.agency_type) {
+        let targetAgencies = [req.user.agency_type];
+        if (req.user.agency_type === 'Fire') targetAgencies.push('BFP');
+        if (req.user.agency_type === 'BFP') targetAgencies.push('Fire');
+        if (req.user.agency_type === 'Medical') targetAgencies.push('RHU');
+        if (req.user.agency_type === 'RHU') targetAgencies.push('Medical');
+
+        recentIncidentsQuery += ` WHERE (
+          i.responder_id = ?
+          OR (i.lead_agency IN (?, ?) AND (i.responder_id IS NULL OR i.status NOT IN ('Resolved', 'False Alarm')))
+          OR i.id IN (SELECT reference_id FROM notifications WHERE user_id = ? AND reference_type = 'incident')
+        ) `;
+        recentIncidentsParams.push(req.user.id, targetAgencies[0], targetAgencies[1] || targetAgencies[0], req.user.id);
+      } else {
+        recentIncidentsQuery += ` WHERE (
+          i.responder_id = ?
+          OR i.id IN (SELECT reference_id FROM notifications WHERE user_id = ? AND reference_type = 'incident')
+        ) `;
+        recentIncidentsParams.push(req.user.id, req.user.id);
+      }
     }
 
     recentIncidentsQuery += ` ORDER BY CASE WHEN i.status IN ('Resolved', 'False Alarm') THEN 2 ELSE 1 END ASC, i.created_at DESC LIMIT 5`;
@@ -150,8 +169,8 @@ router.get('/resident', requireRole(['Resident']), async (req, res) => {
   }
 });
 
-// Get System Audit Logs (Admin / Responder only)
-router.get('/logs', requireRole(['Admin', 'Responder']), async (req, res) => {
+// Get System Audit Logs (Admin only)
+router.get('/logs', requireRole(['Admin']), async (req, res) => {
   try {
     const [logs] = await db.query(`
       SELECT id, action, username, ip, created_at FROM audit_logs

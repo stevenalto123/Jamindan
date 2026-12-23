@@ -1,19 +1,30 @@
 const webpush = require('web-push');
 
-const PUBLIC_VAPID_KEY = process.env.VAPID_PUBLIC_KEY || 'BJd5fK6r2z9Z39nPfgkV3kKcE9K3K7nvIAC7GFQdgZodVaVz-DRXaCVUoeb3VSjQxQCgJ3jPiDKm6cOI1PuU-oM';
-const PRIVATE_VAPID_KEY = process.env.VAPID_PRIVATE_KEY || 'gi6UKdgvY7oL2TkiLWuDJPBtBkk0V4M--mXocHO7cF0';
+const PUBLIC_VAPID_KEY = process.env.VAPID_PUBLIC_KEY || null;
+const PRIVATE_VAPID_KEY = process.env.VAPID_PRIVATE_KEY || null;
 const VAPID_EMAIL = process.env.VAPID_EMAIL || 'mailto:admin@jamindan.gov.ph';
 
-if (!process.env.VAPID_PRIVATE_KEY && process.env.NODE_ENV === 'production') {
-  console.warn('[SECURITY WARNING] VAPID_PRIVATE_KEY env var is not set; using fallback VAPID key.');
-}
+let isPushConfigured = false;
 
-try {
-  if (PUBLIC_VAPID_KEY && PRIVATE_VAPID_KEY) {
+if (PUBLIC_VAPID_KEY && PRIVATE_VAPID_KEY) {
+  try {
     webpush.setVapidDetails(VAPID_EMAIL, PUBLIC_VAPID_KEY, PRIVATE_VAPID_KEY);
+    isPushConfigured = true;
+  } catch (err) {
+    console.error('Failed to initialize webpush:', err.message);
   }
-} catch (err) {
-  console.error('Failed to initialize webpush:', err.message);
+} else {
+  console.warn('[PUSH WARNING] VAPID_PUBLIC_KEY and/or VAPID_PRIVATE_KEY env vars are not set; Web Push notifications are disabled.');
 }
 
-module.exports = { webpush, PUBLIC_VAPID_KEY };
+const pushClient = {
+  ...webpush,
+  sendNotification: (...args) => {
+    if (!isPushConfigured) {
+      return Promise.resolve(null);
+    }
+    return webpush.sendNotification(...args);
+  }
+};
+
+module.exports = { webpush: pushClient, PUBLIC_VAPID_KEY, isPushConfigured };

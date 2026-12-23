@@ -1,15 +1,34 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { createAuthSocket } from '../utils/socket';
-import { Camera, Mic, MicOff, CameraOff, AlertTriangle, Download, CheckCircle, Video } from 'lucide-react';
+import { useSocket } from '../context/SocketContext';
+import { Camera, Mic, MicOff, CameraOff, AlertTriangle, Download, CheckCircle } from 'lucide-react';
+
+const getIceServers = () => {
+  const servers = [
+    { urls: 'stun:stun.l.google.com:19302' },
+    { urls: 'stun:stun1.l.google.com:19302' }
+  ];
+  const turnUrl = import.meta.env.VITE_TURN_URL;
+  if (turnUrl) {
+    const turnConfig = { urls: turnUrl.split(',').map(u => u.trim()).filter(Boolean) };
+    if (import.meta.env.VITE_TURN_USERNAME) turnConfig.username = import.meta.env.VITE_TURN_USERNAME;
+    if (import.meta.env.VITE_TURN_CREDENTIAL) turnConfig.credential = import.meta.env.VITE_TURN_CREDENTIAL;
+    servers.push(turnConfig);
+  }
+  return servers;
+};
 
 const LiveStreamBroadcaster = ({ incidentId }) => {
+  const { socket, joinIncidentRoom, leaveIncidentRoom } = useSocket();
   const videoRef = useRef(null);
-  const socketRef = useRef(null);
-  const peerConnectionsRef = useRef({}); // Store multiple connections
+  const peerConnectionsRef = useRef({}); // viewerId -> RTCPeerConnection
+  const pendingCandidatesRef = useRef({}); // viewerId -> RTCIceCandidateInit[]
   const localStreamRef = useRef(null);
   const mediaRecorderRef = useRef(null);
   const recordedChunksRef = useRef([]);
-  
+  const recorderMimeTypeRef = useRef('video/webm');
+  const roomJoinedRef = useRef(false);
+  const mediaReadyRef = useRef(false);
+
   const [streamActive, setStreamActive] = useState(false);
   const [audioEnabled, setAudioEnabled] = useState(true);
   const [videoEnabled, setVideoEnabled] = useState(true);
@@ -35,35 +54,46 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
   };
 
   useEffect(() => {
-    if (!incidentId) return;
+    if (!incidentId || !socket) return;
 
     if (typeof window === 'undefined' || !('RTCPeerConnection' in window) || !navigator.mediaDevices?.getUserMedia) {
       setError('Live video streaming is not supported on this browser or device.');
       return;
     }
 
-    // Connect to authenticated Socket.IO signaling server
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socketRef.current = socket;
+    let cancelled = false;
+    roomJoinedRef.current = false;
+    mediaReadyRef.current = false;
+    let announcedSocketId = null;
 
-    socket.on('connect', () => {
-      console.log('Broadcaster connected to signaling server:', socket.id);
-      socket.emit('join-incident-room', incidentId);
-    });
+    const configuration = { iceServers: getIceServers() };
 
-    const configuration = {
-      iceServers: [
-        { urls: 'stun:stun.l.google.com:19302' },
-        { urls: 'stun:stun1.l.google.com:19302' }
-      ]
+    const announceBroadcasterReady = () => {
+      if (cancelled) return;
+      if (roomJoinedRef.current && mediaReadyRef.current && socket.connected && announcedSocketId !== socket.id) {
+        announcedSocketId = socket.id;
+        socket.emit('broadcaster-ready', { incidentId });
+      }
     };
 
-    // Helper to create a new P2P connection for a specific viewer
+    const closePeerConnection = (viewerId) => {
+      const existing = peerConnectionsRef.current[viewerId];
+      if (existing) {
+        try { existing.close(); } catch (e) {}
+        delete peerConnectionsRef.current[viewerId];
+      }
+      delete pendingCandidatesRef.current[viewerId];
+    };
+
+    // Helper to create a fresh P2P connection for a specific viewer (closing any stale one first)
     const createPeerConnection = async (viewerId, stream) => {
+      if (cancelled || !stream) return;
+      closePeerConnection(viewerId);
       console.log('Creating new RTCPeerConnection for viewer:', viewerId);
-      
+
       const pc = new RTCPeerConnection(configuration);
       peerConnectionsRef.current[viewerId] = pc;
+      pendingCandidatesRef.current[viewerId] = [];
 
       // Add local tracks to this new connection
       stream.getTracks().forEach((track) => {
@@ -81,9 +111,18 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
         }
       };
 
+      pc.onconnectionstatechange = () => {
+        if (pc.connectionState === 'failed' || pc.connectionState === 'closed') {
+          if (peerConnectionsRef.current[viewerId] === pc) {
+            closePeerConnection(viewerId);
+          }
+        }
+      };
+
       // Create and send Offer to this specific Viewer
       try {
         const offer = await pc.createOffer();
+        if (cancelled) return;
         await pc.setLocalDescription(offer);
         socket.emit('webrtc-offer', {
           incidentId,
@@ -91,17 +130,120 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
           offer
         });
       } catch (err) {
-        console.error("Error creating offer for", viewerId, err);
+        console.error('Error creating offer for', viewerId, err);
       }
     };
 
-    // Capture Local Media & initialize recording
+    const handleRoomJoined = (data) => {
+      if (data && data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+      roomJoinedRef.current = true;
+      announceBroadcasterReady();
+    };
+
+    const handleViewerJoined = async (viewerId) => {
+      if (cancelled || !viewerId || viewerId === socket.id || !localStreamRef.current) return;
+      console.log('New viewer joined, initiating connection:', viewerId);
+      await createPeerConnection(viewerId, localStreamRef.current);
+    };
+
+    const handleWebRtcAnswer = async (data) => {
+      if (data.targetId && data.targetId !== socket.id) return;
+      if (data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+
+      const pc = peerConnectionsRef.current[data.senderId];
+      if (pc && data.answer) {
+        try {
+          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
+          const buffered = pendingCandidatesRef.current[data.senderId] || [];
+          pendingCandidatesRef.current[data.senderId] = [];
+          for (const candidate of buffered) {
+            try {
+              await pc.addIceCandidate(new RTCIceCandidate(candidate));
+            } catch (iceErr) {
+              console.warn('Error flushing buffered ICE candidate:', iceErr);
+            }
+          }
+        } catch (err) {
+          console.error('Error setting remote description:', err);
+        }
+      }
+    };
+
+    const handleIceCandidate = async (data) => {
+      if (data.targetId && data.targetId !== socket.id) return;
+      if (data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+
+      const pc = peerConnectionsRef.current[data.senderId];
+      if (data.candidate) {
+        if (pc && pc.remoteDescription) {
+          try {
+            await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
+          } catch (err) {
+            console.error('Error adding ice candidate:', err);
+          }
+        } else {
+          if (!pendingCandidatesRef.current[data.senderId]) {
+            pendingCandidatesRef.current[data.senderId] = [];
+          }
+          pendingCandidatesRef.current[data.senderId].push(data.candidate);
+        }
+      }
+    };
+
+    const handleSocketDisconnect = () => {
+      roomJoinedRef.current = false;
+      announcedSocketId = null;
+    };
+
+    const handleRoomError = (data) => {
+      if (data && data.incidentId && String(data.incidentId) !== String(incidentId)) return;
+      roomJoinedRef.current = false;
+      if (!cancelled) {
+        setError(data?.message || 'Unable to join live incident broadcast room.');
+      }
+    };
+
+    socket.on('disconnect', handleSocketDisconnect);
+    socket.on('room-joined', handleRoomJoined);
+    socket.on('room-error', handleRoomError);
+    socket.on('viewer-joined', handleViewerJoined);
+    socket.on('webrtc-answer', handleWebRtcAnswer);
+    socket.on('ice-candidate', handleIceCandidate);
+
+    joinIncidentRoom(incidentId, (ack) => {
+      if (cancelled) return;
+      if (ack && ack.ok) {
+        roomJoinedRef.current = true;
+        announceBroadcasterReady();
+      } else if (ack && ack.error) {
+        roomJoinedRef.current = false;
+        setError(ack.error);
+      }
+    });
+
+    // Capture Local Media (with video-only fallback if mic permission fails) & initialize local backup recording
     const startMedia = async () => {
       try {
-        const stream = await navigator.mediaDevices.getUserMedia({
-          video: { facingMode: 'environment' },
-          audio: true
-        });
+        let stream = null;
+        try {
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: true
+          });
+          setAudioEnabled(true);
+        } catch (avErr) {
+          console.warn('Camera+Mic request failed, retrying video-only fallback:', avErr);
+          stream = await navigator.mediaDevices.getUserMedia({
+            video: { facingMode: 'environment' },
+            audio: false
+          });
+          setAudioEnabled(false);
+        }
+
+        if (cancelled) {
+          stream.getTracks().forEach(track => track.stop());
+          return;
+        }
 
         localStreamRef.current = stream;
 
@@ -116,6 +258,8 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
           const mimeType = getBestMimeType();
           const options = mimeType ? { mimeType } : undefined;
           const recorder = new MediaRecorder(stream, options);
+          const actualMime = recorder.mimeType || mimeType || 'video/webm';
+          recorderMimeTypeRef.current = actualMime;
           recordedChunksRef.current = [];
 
           recorder.ondataavailable = (e) => {
@@ -126,7 +270,7 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
 
           recorder.onstop = () => {
             if (recordedChunksRef.current.length > 0) {
-              const blob = new Blob(recordedChunksRef.current, { type: mimeType || 'video/webm' });
+              const blob = new Blob(recordedChunksRef.current, { type: recorderMimeTypeRef.current });
               setRecordedBlob(blob);
             }
           };
@@ -136,67 +280,48 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
         } catch (recErr) {
           console.warn('Resident local MediaRecorder warning:', recErr);
         }
-        
-        // Let any viewers already in the room know we are ready
-        socket.emit('broadcaster-ready');
 
-        // Listen for new viewers joining
-        socket.on('viewer-joined', async (viewerId) => {
-          if (!viewerId || viewerId === socket.id) return;
-          console.log('New viewer joined, initiating connection:', viewerId);
-          await createPeerConnection(viewerId, stream);
-        });
-
+        mediaReadyRef.current = true;
+        announceBroadcasterReady();
       } catch (err) {
-        console.error("Failed to access camera/mic:", err);
-        setError('Camera or Microphone access denied. Live streaming unavailable.');
+        if (!cancelled) {
+          console.error('Failed to access camera/mic:', err);
+          setError('Camera access denied or unavailable. Live streaming cannot start.');
+        }
       }
     };
 
     startMedia();
 
-    // Listen for Viewer's Answer
-    socket.on('webrtc-answer', async (data) => {
-      if (data.targetId && data.targetId !== socket.id) return;
-      
-      const pc = peerConnectionsRef.current[data.senderId];
-      if (pc && data.answer) {
-        try {
-          await pc.setRemoteDescription(new RTCSessionDescription(data.answer));
-        } catch (err) {
-          console.error("Error setting remote description:", err);
-        }
-      }
-    });
-
-    // Listen for Viewer's ICE candidates
-    socket.on('ice-candidate', async (data) => {
-      if (data.targetId && data.targetId !== socket.id) return;
-
-      const pc = peerConnectionsRef.current[data.senderId];
-      if (pc && data.candidate) {
-        try {
-          await pc.addIceCandidate(new RTCIceCandidate(data.candidate));
-        } catch (err) {
-          console.error("Error adding ice candidate:", err);
-        }
-      }
-    });
-
     return () => {
+      cancelled = true;
+      roomJoinedRef.current = false;
+      mediaReadyRef.current = false;
+
       if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
         try { mediaRecorderRef.current.stop(); } catch (e) {}
       }
-      if (socketRef.current) socketRef.current.disconnect();
-      
-      Object.values(peerConnectionsRef.current).forEach(pc => pc.close());
+
+      socket.off('disconnect', handleSocketDisconnect);
+      socket.off('room-joined', handleRoomJoined);
+      socket.off('room-error', handleRoomError);
+      socket.off('viewer-joined', handleViewerJoined);
+      socket.off('webrtc-answer', handleWebRtcAnswer);
+      socket.off('ice-candidate', handleIceCandidate);
+      leaveIncidentRoom(incidentId);
+
+      Object.values(peerConnectionsRef.current).forEach(pc => {
+        try { pc.close(); } catch (e) {}
+      });
       peerConnectionsRef.current = {};
-      
+      pendingCandidatesRef.current = {};
+
       if (localStreamRef.current) {
         localStreamRef.current.getTracks().forEach(track => track.stop());
+        localStreamRef.current = null;
       }
     };
-  }, [incidentId]);
+  }, [incidentId, socket, joinIncidentRoom, leaveIncidentRoom]);
 
   const toggleAudio = () => {
     if (localStreamRef.current) {
@@ -218,36 +343,57 @@ const LiveStreamBroadcaster = ({ incidentId }) => {
     }
   };
 
-  const handleDownloadResidentCopy = () => {
-    if (!recordedBlob) {
-      // If recorder is still running, request current data
-      if (mediaRecorderRef.current && mediaRecorderRef.current.state === 'recording') {
-        mediaRecorderRef.current.requestData();
-      }
-      if (recordedChunksRef.current.length > 0) {
-        const mimeType = getBestMimeType() || 'video/webm';
-        const blob = new Blob(recordedChunksRef.current, { type: mimeType });
-        setRecordedBlob(blob);
-        const url = URL.createObjectURL(blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = `Incident_${incidentId}_Camera_Backup.webm`;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        setDownloaded(true);
-      }
-      return;
-    }
-
-    const url = URL.createObjectURL(recordedBlob);
+  const triggerBlobDownload = (blob) => {
+    const mime = blob.type || recorderMimeTypeRef.current || 'video/webm';
+    const ext = mime.toLowerCase().includes('mp4') ? 'mp4' : 'webm';
+    const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = `Incident_${incidentId}_Camera_Backup.webm`;
+    a.download = `Incident_${incidentId}_Camera_Backup.${ext}`;
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
     setDownloaded(true);
+  };
+
+  const handleDownloadResidentCopy = async () => {
+    const recorder = mediaRecorderRef.current;
+    const isActivelyRecording = Boolean(recorder && recorder.state === 'recording');
+
+    if (!isActivelyRecording && recordedBlob) {
+      triggerBlobDownload(recordedBlob);
+      return;
+    }
+
+    if (isActivelyRecording) {
+      await new Promise((resolve) => {
+        let settled = false;
+        const finish = () => {
+          if (settled) return;
+          settled = true;
+          recorder.removeEventListener('dataavailable', onFlush);
+          resolve();
+        };
+        const onFlush = () => finish();
+        recorder.addEventListener('dataavailable', onFlush);
+        setTimeout(finish, 1500);
+        try {
+          recorder.requestData();
+        } catch (e) {
+          finish();
+        }
+      });
+    }
+
+    if (recordedChunksRef.current.length > 0) {
+      const mimeType = recorderMimeTypeRef.current || getBestMimeType() || 'video/webm';
+      const blob = new Blob(recordedChunksRef.current, { type: mimeType });
+      if (!isActivelyRecording) {
+        setRecordedBlob(blob);
+      }
+      triggerBlobDownload(blob);
+    }
   };
 
   return (

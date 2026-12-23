@@ -60,11 +60,47 @@ router.put('/:id/status', authRequired, requireRole(['Admin']), async (req, res)
 router.delete('/:id', authRequired, requireRole(['Admin']), async (req, res) => {
   const { id } = req.params;
   try {
-    const [result] = await db.query('DELETE FROM vehicles WHERE id = ?', [id]);
-    if (result.affectedRows === 0) {
-      return res.status(404).json({ message: 'Vehicle not found' });
+    const outcome = await db.transaction(async (conn) => {
+      const [vehRows] = await conn.query('SELECT id, name, status FROM vehicles WHERE id = ? FOR UPDATE', [id]);
+      const vehicle = vehRows[0];
+      if (!vehicle) {
+        return { status: 404, message: 'Vehicle not found' };
+      }
+
+      if (vehicle.status === 'Dispatched') {
+        return {
+          status: 409,
+          message: `Cannot delete "${vehicle.name}" while it is currently Dispatched. Resolve or reassign the active incident first.`
+        };
+      }
+
+      const [activeLinks] = await conn.query(
+        `SELECT i.id AS incident_id
+         FROM incidents i
+         LEFT JOIN incident_vehicles iv ON iv.incident_id = i.id AND iv.vehicle_id = ?
+         WHERE (iv.vehicle_id IS NOT NULL OR i.vehicle_id = ?)
+           AND i.status NOT IN ('Resolved', 'False Alarm')
+         LIMIT 1`,
+        [id, id]
+      );
+      if (activeLinks.length > 0) {
+        return {
+          status: 409,
+          message: `Cannot delete "${vehicle.name}" because it is assigned to an active incident.`
+        };
+      }
+
+      await conn.execute('UPDATE incidents SET vehicle_id = NULL WHERE vehicle_id = ?', [id]);
+      await conn.execute('DELETE FROM incident_vehicles WHERE vehicle_id = ?', [id]);
+      await conn.execute('DELETE FROM vehicles WHERE id = ?', [id]);
+      return { status: 200, vehicle };
+    });
+
+    if (outcome.status !== 200) {
+      return res.status(outcome.status).json({ message: outcome.message });
     }
-    await db.logAudit(`Deleted vehicle ID ${id}`, req.user.username, req.ip);
+
+    await db.logAudit(`Deleted vehicle ID ${id} (${outcome.vehicle.name})`, req.user.username, req.ip);
     return res.json({ message: 'Vehicle deleted successfully' });
   } catch (error) {
     console.error('Delete vehicle error:', error);

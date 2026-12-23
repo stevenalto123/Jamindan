@@ -64,15 +64,40 @@ router.get('/hotlines/logs', requireRole(['Admin']), async (req, res) => {
 
 const VALID_EVAC_STATUSES = ['Open', 'Full', 'Closed', 'Standby'];
 
+const parseStrictInt = (val) => {
+  if (typeof val === 'boolean' || val === null || val === undefined) return NaN;
+  if (typeof val === 'string' && val.trim() === '') return NaN;
+  const num = Number(typeof val === 'string' ? val.trim() : val);
+  return Number.isInteger(num) ? num : NaN;
+};
+
+const parseOptionalCoord = (val) => {
+  if (val === undefined || val === null || (typeof val === 'string' && val.trim() === '')) return null;
+  if (typeof val === 'boolean') return NaN;
+  const num = Number(typeof val === 'string' ? val.trim() : val);
+  return Number.isFinite(num) ? num : NaN;
+};
+
 // ADMIN ONLY - Add evacuation center
 router.post('/evacuation-centers', requireRole(['Admin']), async (req, res) => {
-  const { name, location, capacity, status, latitude, longitude } = req.body;
-  if (!name || !String(name).trim() || !location || !String(location).trim() || capacity === undefined || capacity === '') {
+  const { name, location, capacity, current_headcount, status, latitude, longitude } = req.body;
+  if (!name || !String(name).trim() || !location || !String(location).trim() || capacity === undefined || capacity === null || String(capacity).trim() === '') {
     return res.status(400).json({ message: 'Name, location, and capacity are required' });
   }
-  const parsedCapacity = parseInt(capacity, 10);
+  const parsedCapacity = parseStrictInt(capacity);
   if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
     return res.status(400).json({ message: 'Capacity must be a positive whole number.' });
+  }
+  const hasHeadcount = current_headcount !== undefined && current_headcount !== null && String(current_headcount).trim() !== '';
+  const parsedHeadcount = hasHeadcount ? parseStrictInt(current_headcount) : 0;
+  if (!Number.isInteger(parsedHeadcount) || parsedHeadcount < 0) {
+    return res.status(400).json({ message: 'Headcount must be a non-negative whole number.' });
+  }
+  const parsedLat = parseOptionalCoord(latitude);
+  const parsedLng = parseOptionalCoord(longitude);
+  if ((parsedLat !== null && (Number.isNaN(parsedLat) || parsedLat < -90 || parsedLat > 90)) ||
+      (parsedLng !== null && (Number.isNaN(parsedLng) || parsedLng < -180 || parsedLng > 180))) {
+    return res.status(400).json({ message: 'Invalid shelter coordinates.' });
   }
   const nextStatus = status || 'Closed';
   if (!VALID_EVAC_STATUSES.includes(nextStatus)) {
@@ -80,8 +105,8 @@ router.post('/evacuation-centers', requireRole(['Admin']), async (req, res) => {
   }
   try {
     await db.execute(
-      'INSERT INTO evacuation_centers (name, location, capacity, status, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?)',
-      [name.trim(), location.trim(), parsedCapacity, nextStatus, latitude || null, longitude || null]
+      'INSERT INTO evacuation_centers (name, location, capacity, current_headcount, status, latitude, longitude) VALUES (?, ?, ?, ?, ?, ?, ?)',
+      [name.trim(), location.trim(), parsedCapacity, parsedHeadcount, nextStatus, parsedLat, parsedLng]
     );
     return res.status(201).json({ message: 'Evacuation center added successfully' });
   } catch (error) {
@@ -93,16 +118,23 @@ router.post('/evacuation-centers', requireRole(['Admin']), async (req, res) => {
 // ADMIN ONLY - Update evacuation center
 router.put('/evacuation-centers/:id', requireRole(['Admin']), async (req, res) => {
   const { name, location, capacity, current_headcount, status, latitude, longitude } = req.body;
-  if (!name || !String(name).trim() || !location || !String(location).trim() || capacity === undefined || capacity === '') {
+  if (!name || !String(name).trim() || !location || !String(location).trim() || capacity === undefined || capacity === null || String(capacity).trim() === '') {
     return res.status(400).json({ message: 'Name, location, and capacity are required' });
   }
-  const parsedCapacity = parseInt(capacity, 10);
-  const parsedHeadcount = current_headcount !== undefined && current_headcount !== '' ? parseInt(current_headcount, 10) : 0;
+  const parsedCapacity = parseStrictInt(capacity);
+  const hasHeadcount = current_headcount !== undefined && current_headcount !== null && String(current_headcount).trim() !== '';
+  const parsedHeadcount = hasHeadcount ? parseStrictInt(current_headcount) : 0;
   if (!Number.isInteger(parsedCapacity) || parsedCapacity < 1) {
     return res.status(400).json({ message: 'Capacity must be a positive whole number.' });
   }
   if (!Number.isInteger(parsedHeadcount) || parsedHeadcount < 0) {
     return res.status(400).json({ message: 'Headcount must be a non-negative whole number.' });
+  }
+  const parsedLat = parseOptionalCoord(latitude);
+  const parsedLng = parseOptionalCoord(longitude);
+  if ((parsedLat !== null && (Number.isNaN(parsedLat) || parsedLat < -90 || parsedLat > 90)) ||
+      (parsedLng !== null && (Number.isNaN(parsedLng) || parsedLng < -180 || parsedLng > 180))) {
+    return res.status(400).json({ message: 'Invalid shelter coordinates.' });
   }
   if (status && !VALID_EVAC_STATUSES.includes(status)) {
     return res.status(400).json({ message: 'Invalid evacuation center status.' });
@@ -110,7 +142,7 @@ router.put('/evacuation-centers/:id', requireRole(['Admin']), async (req, res) =
   try {
     const [result] = await db.execute(
       'UPDATE evacuation_centers SET name = ?, location = ?, capacity = ?, current_headcount = ?, status = ?, latitude = ?, longitude = ? WHERE id = ?',
-      [name.trim(), location.trim(), parsedCapacity, parsedHeadcount, status || 'Closed', latitude || null, longitude || null, req.params.id]
+      [name.trim(), location.trim(), parsedCapacity, parsedHeadcount, status || 'Closed', parsedLat, parsedLng, req.params.id]
     );
     if (result.affectedRows === 0) {
       return res.status(404).json({ message: 'Evacuation center not found' });

@@ -40,12 +40,36 @@ router.post('/', requireRole(['Admin']), upload.fields([
     return res.status(400).json({ message: 'Phone number must be a valid 11-digit Philippine mobile number starting with 09' });
   }
 
+  const cleanUsername = username.trim().toLowerCase();
+  const rawEmail = typeof email === 'string' ? email.trim() : '';
+  const finalEmail = rawEmail
+    ? rawEmail.toLowerCase()
+    : `${cleanUsername}@jamindan.gov.ph`;
+
+  if (rawEmail && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(finalEmail)) {
+    return res.status(400).json({ message: 'Please provide a valid email address' });
+  }
+
+  let finalAge = 18;
+  if (age !== undefined && age !== null && String(age).trim() !== '') {
+    const parsedAge = Number(typeof age === 'string' ? age.trim() : age);
+    if (typeof age === 'boolean' || !Number.isInteger(parsedAge) || parsedAge < 18 || parsedAge > 120) {
+      return res.status(400).json({ message: 'Age must be a valid whole number between 18 and 120.' });
+    }
+    finalAge = parsedAge;
+  }
+
   try {
     // Check if username exists
-    const [existing] = await db.execute('SELECT id FROM users WHERE username = ?', [username.trim().toLowerCase()]);
-    const existingUser = existing[0];
-    if (existingUser) {
-      return res.status(400).json({ message: 'Username is already taken' });
+    const [existing] = await db.execute('SELECT id FROM users WHERE LOWER(username) = ?', [cleanUsername]);
+    if (existing[0]) {
+      return res.status(409).json({ message: 'Username is already taken' });
+    }
+
+    // Check if email exists (return 409 instead of crashing 500 on UNIQUE constraint)
+    const [existingEmail] = await db.execute('SELECT id FROM users WHERE LOWER(email) = ?', [finalEmail]);
+    if (existingEmail[0]) {
+      return res.status(409).json({ message: 'Email address is already registered to another user' });
     }
 
     const bcrypt = require('bcryptjs');
@@ -53,8 +77,6 @@ router.post('/', requireRole(['Admin']), upload.fields([
     const password_hash = bcrypt.hashSync(password, salt);
 
     const finalAgency = role === 'Responder' ? (agency_type || null) : null;
-    const finalEmail = email && email.trim() ? email.trim().toLowerCase() : `${username.trim().toLowerCase()}@jamindan.gov.ph`;
-    const finalAge = age && !isNaN(parseInt(age)) ? parseInt(age) : 18;
     const finalDob = date_of_birth || null;
     
     const id_photo_path = req.files && req.files['id_photo'] ? req.files['id_photo'][0].path : null;
@@ -65,11 +87,14 @@ router.post('/', requireRole(['Admin']), upload.fields([
     await db.execute(`
       INSERT INTO users (username, email, password_hash, role, agency_type, full_name, age, date_of_birth, phone, barangay, id_photo_path, selfie_photo_path, is_verified)
       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-    `, [username.trim().toLowerCase(), finalEmail, password_hash, role, finalAgency, full_name.trim(), finalAge, finalDob, phone.trim(), barangay.trim(), id_photo_path, selfie_photo_path, is_verified]);
+    `, [cleanUsername, finalEmail, password_hash, role, finalAgency, full_name.trim(), finalAge, finalDob, phone.trim(), barangay.trim(), id_photo_path, selfie_photo_path, is_verified]);
 
-    await db.logAudit(`User account created by admin: @${username.trim().toLowerCase()} (Role: ${role}, Agency: ${finalAgency || 'N/A'})`, req.user.username, req.ip);
+    await db.logAudit(`User account created by admin: @${cleanUsername} (Role: ${role}, Agency: ${finalAgency || 'N/A'})`, req.user.username, req.ip);
     return res.status(201).json({ message: 'User created successfully' });
   } catch (error) {
+    if (error && error.code === 'ER_DUP_ENTRY') {
+      return res.status(409).json({ message: 'Username or email address is already registered' });
+    }
     console.error('Create user error:', error);
     return res.status(500).json({ message: 'Server error while creating user' });
   }
@@ -94,23 +119,39 @@ router.get('/', requireRole(['Admin', 'Responder']), async (req, res) => {
       params.push(wildCard, wildCard, wildCard, wildCard);
     }
 
-    // Role filter (Responders may only view Admin/Responder colleagues, not Resident PII)
+    // Role filter (supports comma-separated roles e.g. role=Admin,Responder; Responders may only view Admin/Responder colleagues)
+    const validRoles = ['Admin', 'Responder', 'Resident'];
+    const requestedRoles = role
+      ? String(role).split(',').map(r => r.trim()).filter(Boolean)
+      : [];
+
     if (req.user.role === 'Responder') {
-      if (role && !['Admin', 'Responder'].includes(role)) {
+      const allowedForResponder = ['Admin', 'Responder'];
+      if (requestedRoles.length > 0) {
+        const filtered = requestedRoles.filter(r => allowedForResponder.includes(r));
+        if (filtered.length === 0) {
+          return res.json({
+            users: [],
+            pagination: { total: 0, page, limit, totalPages: 0 }
+          });
+        }
+        const placeholders = filtered.map(() => '?').join(',');
+        conditions.push(`role IN (${placeholders})`);
+        params.push(...filtered);
+      } else {
+        conditions.push("role IN ('Admin', 'Responder')");
+      }
+    } else if (requestedRoles.length > 0) {
+      const filtered = requestedRoles.filter(r => validRoles.includes(r));
+      if (filtered.length === 0) {
         return res.json({
           users: [],
           pagination: { total: 0, page, limit, totalPages: 0 }
         });
       }
-      if (role) {
-        conditions.push('role = ?');
-        params.push(role);
-      } else {
-        conditions.push("role IN ('Admin', 'Responder')");
-      }
-    } else if (role) {
-      conditions.push('role = ?');
-      params.push(role);
+      const placeholders = filtered.map(() => '?').join(',');
+      conditions.push(`role IN (${placeholders})`);
+      params.push(...filtered);
     }
 
     // Duty filter
@@ -218,8 +259,13 @@ router.put('/:id', requireRole(['Admin']), async (req, res) => {
     return res.status(400).json({ message: 'Full name, phone, barangay, and role are required' });
   }
 
-  if (age !== null && age !== undefined && age !== '' && Number(age) < 18) {
-    return res.status(400).json({ message: 'User must be at least 18 years old.' });
+  let parsedUpdateAge = null;
+  if (age !== null && age !== undefined && String(age).trim() !== '') {
+    const candidateAge = Number(typeof age === 'string' ? age.trim() : age);
+    if (typeof age === 'boolean' || !Number.isInteger(candidateAge) || candidateAge < 18 || candidateAge > 120) {
+      return res.status(400).json({ message: 'Age must be a valid whole number between 18 and 120.' });
+    }
+    parsedUpdateAge = candidateAge;
   }
 
   const validRoles = ['Admin', 'Responder', 'Resident'];
@@ -243,10 +289,7 @@ router.put('/:id', requireRole(['Admin']), async (req, res) => {
 
     if (date_of_birth !== undefined) {
       query += `, date_of_birth = ?, age = ?`;
-      let finalAge = 18;
-      if (age !== null && age !== undefined && age !== '') {
-        finalAge = Number(age);
-      }
+      const finalAge = parsedUpdateAge !== null ? parsedUpdateAge : 18;
       params.push(date_of_birth || null, finalAge);
     }
 
@@ -282,6 +325,13 @@ router.put('/:id/status', requireRole(['Admin']), async (req, res) => {
 
     await db.execute('UPDATE users SET is_active = ? WHERE id = ?', [is_active, id]);
     const action = is_active === 1 ? 'activated' : 'deactivated';
+
+    if (is_active === 0) {
+      const io = req.app.get('io');
+      if (io && typeof io.in === 'function') {
+        io.in(`user:${id}`).disconnectSockets(true);
+      }
+    }
     
     await db.logAudit(`User account ${action} for @${targetUser ? targetUser.username : id}`, req.user.username, req.ip);
     return res.json({ message: `User account has been ${action}.` });
@@ -316,7 +366,34 @@ router.delete('/:id', requireRole(['Admin']), async (req, res) => {
       }
     }
 
+    // Prevent accidental cascade erasure of emergency incident logs, timelines, chat transcripts, or orphaned vehicles
+    const [incidentCountRows] = await db.query(
+      'SELECT COUNT(*) as count FROM incidents WHERE reporter_id = ? OR responder_id = ?',
+      [id, id]
+    );
+    const [historyCountRows] = await db.query(
+      'SELECT COUNT(*) as count FROM incident_status_history WHERE updated_by = ?',
+      [id]
+    );
+    const [chatCountRows] = await db.query(
+      'SELECT COUNT(*) as count FROM incident_chats WHERE sender_id = ?',
+      [id]
+    );
+    const totalLinkedRecords =
+      Number(incidentCountRows[0]?.count || 0) +
+      Number(historyCountRows[0]?.count || 0) +
+      Number(chatCountRows[0]?.count || 0);
+    if (totalLinkedRecords > 0) {
+      return res.status(409).json({
+        message: 'Cannot permanently delete a user with existing emergency incident records, timeline logs, or chat transcripts. Please deactivate this account instead to preserve historical logs.'
+      });
+    }
+
     await db.execute('DELETE FROM users WHERE id = ?', [id]);
+    const io = req.app.get('io');
+    if (io && typeof io.in === 'function') {
+      io.in(`user:${id}`).disconnectSockets(true);
+    }
     await db.logAudit(`User account deleted permanently for @${user.username || id}`, req.user.username, req.ip);
     return res.json({ message: 'User deleted successfully' });
   } catch (error) {

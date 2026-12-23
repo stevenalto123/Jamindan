@@ -1,6 +1,6 @@
 import React, { useState, useEffect } from 'react';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth, BACKEND_URL } from '../context/AuthContext';
 import {
   PlusCircle, Trash2, Edit2, X, Upload, AlertTriangle,
@@ -56,6 +56,7 @@ const ExpandableText = ({ text = '' }) => {
 
 const NewsUpdates = () => {
   const { user } = useAuth();
+  const { socket } = useSocket();
   const { t } = useLanguage();
   const [feed, setFeed] = useState([]);
   const [loading, setLoading] = useState(true);
@@ -89,11 +90,16 @@ const NewsUpdates = () => {
 
   useEffect(() => {
     fetchFeed();
-
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socket.on('new-news', () => fetchFeed());
-    return () => socket.disconnect();
   }, [categoryFilter]);
+
+  useEffect(() => {
+    if (!socket) return;
+    const handleNewNews = () => fetchFeed();
+    socket.on('new-news', handleNewNews);
+    return () => {
+      socket.off('new-news', handleNewNews);
+    };
+  }, [socket, categoryFilter]);
 
   const handleOpenCreateModal = () => {
     setEditingId(null);

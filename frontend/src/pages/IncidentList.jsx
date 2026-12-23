@@ -1,22 +1,24 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
 import axios from 'axios';
-import { createAuthSocket } from '../utils/socket';
+import { useSocket } from '../context/SocketContext';
 import { useAuth } from '../context/AuthContext';
 import { Link } from 'react-router-dom';
 import { FileText, Search, PlusCircle, Eye, Trash2, Download, Printer, Flame, HeartPulse, Droplets, Car, ShieldAlert, HelpCircle, MapPin, Clock, ChevronRight, AlertTriangle, Filter, Shield, X } from 'lucide-react';
 import { useLanguage } from '../context/LanguageContext';
+import { buildCsvContent } from '../utils/csv';
 
-export const INCIDENT_TYPES = ['Fire', 'Medical', 'Flood', 'Crime', 'Accident', 'Other', 'Landslide'];
+export const INCIDENT_TYPES = ['Fire', 'Medical', 'Flood', 'Crime', 'Accident', 'Landslide', 'SOS Panic', 'Other'];
 export const STATUSES = ['Pending', 'Acknowledged', 'Responding', 'On Scene', 'Resolved', 'False Alarm'];
 
 const TYPE_META = {
-  Fire:      { icon: Flame,       color: '#e74c3c', bg: 'rgba(231,76,60,0.1)'   },
-  Medical:   { icon: HeartPulse,  color: '#27ae60', bg: 'rgba(39,174,96,0.1)'   },
-  Flood:     { icon: Droplets,    color: '#2980b9', bg: 'rgba(41,128,185,0.1)'  },
-  Accident:  { icon: Car,         color: '#e67e22', bg: 'rgba(230,126,34,0.1)'  },
-  Crime:     { icon: ShieldAlert, color: '#8e44ad', bg: 'rgba(142,68,173,0.1)'  },
-  Other:     { icon: HelpCircle,  color: '#7f8c8d', bg: 'rgba(127,140,141,0.1)' },
-  Landslide: { icon: AlertTriangle, color: '#d35400', bg: 'rgba(211,84,0,0.1)' },
+  Fire:       { icon: Flame,         color: '#e74c3c', bg: 'rgba(231,76,60,0.1)'   },
+  Medical:    { icon: HeartPulse,    color: '#27ae60', bg: 'rgba(39,174,96,0.1)'   },
+  Flood:      { icon: Droplets,      color: '#2980b9', bg: 'rgba(41,128,185,0.1)'  },
+  Accident:   { icon: Car,           color: '#e67e22', bg: 'rgba(230,126,34,0.1)'  },
+  Crime:      { icon: ShieldAlert,   color: '#8e44ad', bg: 'rgba(142,68,173,0.1)'  },
+  'SOS Panic':{ icon: ShieldAlert,   color: '#dc2626', bg: 'rgba(220,38,38,0.12)'  },
+  Other:      { icon: HelpCircle,    color: '#7f8c8d', bg: 'rgba(127,140,141,0.1)' },
+  Landslide:  { icon: AlertTriangle, color: '#d35400', bg: 'rgba(211,84,0,0.1)'    },
 };
 
 const STATUS_STYLE = {
@@ -31,12 +33,17 @@ const STATUS_STYLE = {
 const IncidentList = () => {
   const { t } = useLanguage();
   const { user } = useAuth();
+  const { socket } = useSocket();
   const [incidents, setIncidents] = useState([]);
   const [loading, setLoading] = useState(true);
   const [statusFilter, setStatusFilter] = useState('');
   const [typeFilter, setTypeFilter] = useState('');
   const [agencyFilter, setAgencyFilter] = useState('');
   const [search, setSearch] = useState('');
+  const searchRef = useRef('');
+  searchRef.current = search;
+  const prevSearchRef = useRef('');
+  const fetchSeqRef = useRef(0);
   
   // Pagination State
   const [currentPage, setCurrentPage] = useState(1);
@@ -49,43 +56,56 @@ const IncidentList = () => {
     return () => window.removeEventListener('resize', handleResize);
   }, []);
 
-  const fetchIncidents = async (isPolling = false) => {
+  const fetchIncidents = useCallback(async (isPolling = false) => {
+    const seq = ++fetchSeqRef.current;
     if (!isPolling) setLoading(true);
     try {
       const params = {};
       if (typeFilter) params.type = typeFilter;
       if (agencyFilter) params.agency = agencyFilter;
-      if (search) params.search = search;
+      const activeSearch = searchRef.current;
+      if (activeSearch) params.search = activeSearch;
       const res = await axios.get('/api/incidents', { params });
-      setIncidents(res.data);
+      if (seq === fetchSeqRef.current) {
+        setIncidents(res.data);
+      }
     } catch (err) {
       console.error('Error fetching incidents list', err);
     } finally {
-      if (!isPolling) setLoading(false);
+      if (!isPolling && seq === fetchSeqRef.current) setLoading(false);
     }
-  };
+  }, [typeFilter, agencyFilter]);
 
   useEffect(() => {
     fetchIncidents(false);
     const interval = setInterval(() => fetchIncidents(true), 3000);
     return () => clearInterval(interval);
-  }, [typeFilter, agencyFilter]);
+  }, [fetchIncidents]);
 
-  // When search is cleared, refetch list immediately
+  // When search is cleared from a prior non-empty value, refetch list immediately
   useEffect(() => {
-    if (search === '') {
+    if (prevSearchRef.current !== '' && search === '') {
       fetchIncidents(false);
     }
-  }, [search]);
+    prevSearchRef.current = search;
+  }, [search, fetchIncidents]);
 
   useEffect(() => {
-    const socket = createAuthSocket({ transports: ['websocket', 'polling'] });
-    socket.on('new-incident', () => fetchIncidents(true));
-    socket.on('incident-status-updated', () => fetchIncidents(true));
-    socket.on('responder-dispatched', () => fetchIncidents(true));
-    socket.on('agency-handoff', () => fetchIncidents(true));
-    return () => socket.disconnect();
-  }, [typeFilter, agencyFilter, search]);
+    if (!socket) return;
+    const handleRefresh = () => fetchIncidents(true);
+    socket.on('new-incident', handleRefresh);
+    socket.on('sos-panic-alert', handleRefresh);
+    socket.on('incident-status-updated', handleRefresh);
+    socket.on('responder-dispatched', handleRefresh);
+    socket.on('agency-handoff', handleRefresh);
+    return () => {
+      socket.off('new-incident', handleRefresh);
+      socket.off('sos-panic-alert', handleRefresh);
+      socket.off('incident-status-updated', handleRefresh);
+      socket.off('responder-dispatched', handleRefresh);
+      socket.off('agency-handoff', handleRefresh);
+    };
+  }, [socket, fetchIncidents]);
 
   // Status counts for real-time pill badges
   const statusCounts = useMemo(() => {
@@ -121,13 +141,17 @@ const IncidentList = () => {
     if (!target || target.length === 0) { alert(t('noReportsExport')); return; }
     const headers = ['Report Code', 'Incident Type', 'Priority', 'Description', 'Reporter Name', 'Reporter Phone', 'Location', 'Submitted Date', 'Status'];
     const rows = target.map(inc => [
-      inc.code, inc.type, inc.priority,
-      `"${(inc.description || '').replace(/"/g, '""')}"`,
-      inc.reporter_name || '', inc.reporter_phone || '',
-      (inc.location_lat && inc.location_lng) ? `"${inc.location_lat}, ${inc.location_lng}"` : (inc.reporter_barangay || ''),
-      new Date(inc.created_at).toLocaleString(), inc.status
+      inc.code || '',
+      inc.type || '',
+      inc.priority || '',
+      inc.description || '',
+      inc.reporter_name || '',
+      inc.reporter_phone || '',
+      (inc.location_lat && inc.location_lng) ? `${inc.location_lat}, ${inc.location_lng}` : (inc.reporter_barangay || ''),
+      new Date(inc.created_at).toLocaleString(),
+      inc.status || ''
     ]);
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csvContent = buildCsvContent(headers, rows);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -154,7 +178,7 @@ const IncidentList = () => {
   const getStatusBadge = (status) => {
     const s = STATUS_STYLE[status];
     if (s) return <span style={{ backgroundColor: s.bg, color: s.color, padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700', whiteSpace: 'nowrap' }}>{s.label}</span>;
-    return <span style={{ background: '#f1f5f9', color: '#475569', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>{status}</span>;
+    return <span style={{ background: 'var(--card-alt)', color: 'var(--text-light)', padding: '4px 12px', borderRadius: '12px', fontSize: '13px', fontWeight: '700' }}>{status}</span>;
   };
 
   const isResident = user?.role === 'Resident';
@@ -223,8 +247,8 @@ const IncidentList = () => {
             {t('fetchingRecords')}
           </div>
         ) : filteredIncidents.length === 0 ? (
-          <div style={{ background: 'var(--card-bg)', padding: '60px 20px', textAlign: 'center', borderRadius: '16px', border: '1px dashed #cbd5e1' }}>
-            <FileText size={48} style={{ color: '#cbd5e1', marginBottom: '16px' }} />
+          <div style={{ background: 'var(--card-bg)', padding: '60px 20px', textAlign: 'center', borderRadius: '16px', border: '1px dashed var(--border-color)' }}>
+            <FileText size={48} style={{ color: 'var(--text-muted)', marginBottom: '16px' }} />
             <p style={{ color: 'var(--text-main)', fontWeight: '700', fontSize: '16px', margin: 0 }}>{t('noReportsMatching')}</p>
             <p style={{ color: 'var(--text-muted)', fontSize: '14px', marginTop: '8px' }}>Tap the button above to submit your first report.</p>
           </div>
@@ -269,7 +293,7 @@ const IncidentList = () => {
                           {isCritical && <span style={{ backgroundColor: '#ffe4e6', color: '#e11d48', padding: '4px 10px', borderRadius: '8px', fontSize: '11px', fontWeight: '800', letterSpacing: '0.5px' }}>CRITICAL</span>}
                         </div>
                         <div style={{ display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' }}>
-                          <span style={{ fontSize: '13px', color: 'var(--text-muted)', fontWeight: '700', fontFamily: 'monospace', background: '#f1f5f9', padding: '2px 8px', borderRadius: '6px', whiteSpace: 'nowrap' }}>{incident.code}</span>
+                          <span style={{ fontSize: '13px', color: 'var(--text-main)', fontWeight: '700', fontFamily: 'monospace', background: 'var(--card-alt)', padding: '2px 8px', borderRadius: '6px', whiteSpace: 'nowrap' }}>{incident.code}</span>
                           <span style={{ 
                             fontSize: '11px', 
                             fontWeight: '800', 
@@ -290,7 +314,7 @@ const IncidentList = () => {
                       {incident.description?.length > 120 ? incident.description.substring(0, 120) + '...' : incident.description}
                     </p>
 
-                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px', borderTop: '1px solid #f1f5f9' }}>
+                    <div style={{ display: 'flex', alignItems: 'center', gap: '8px', paddingTop: '16px', borderTop: '1px solid var(--border-color)' }}>
                       <Clock size={14} color="var(--text-muted)" />
                       <span style={{ fontSize: '13px', color: 'var(--text-light)', fontWeight: '600' }}>
                         {new Date(incident.created_at).toLocaleString(undefined, { month: 'short', day: 'numeric', year: 'numeric', hour: '2-digit', minute: '2-digit' })}
@@ -423,7 +447,7 @@ const IncidentList = () => {
       </div>
 
       <div className="glass-card" style={{ background: 'var(--card-bg)', borderRadius: '16px', boxShadow: '0 4px 24px rgba(0,0,0,0.06)', border: '1px solid var(--border-color)', overflow: 'hidden', display: 'flex', flexDirection: 'column', minHeight: '600px' }}>
-
+        
         {/* Level 1: Quick Status Pill Tabs */}
         <div className="no-print" style={{ 
           padding: '12px 20px', 
@@ -647,17 +671,17 @@ const IncidentList = () => {
                 {paginatedIncidents.map((incident) => {
                   const isCritical = incident.priority === 'CRITICAL';
                   return (
-                    <Link to={`/incidents/${incident.id}`} key={incident.id} style={{ textDecoration: 'none', background: isCritical ? '#fff1f2' : 'white', borderRadius: '12px', padding: '16px', border: isCritical ? '1px solid #ffe4e6' : '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '10px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
+                    <Link to={`/incidents/${incident.id}`} key={incident.id} style={{ textDecoration: 'none', background: isCritical ? 'rgba(225, 29, 72, 0.10)' : 'var(--card-bg)', borderRadius: '12px', padding: '16px', border: isCritical ? '1px solid rgba(225, 29, 72, 0.35)' : '1px solid var(--border-color)', display: 'flex', flexDirection: 'column', gap: '10px', boxShadow: '0 2px 8px rgba(0,0,0,0.05)' }}>
                       <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center' }}>
                         <div style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>
-                          <span style={{ fontSize: '12px', fontWeight: '800', color: 'var(--text-main)', background: isCritical ? '#fecdd3' : '#f1f5f9', padding: '4px 8px', borderRadius: '6px', fontFamily: 'monospace' }}>{incident.code}</span>
+                          <span style={{ fontSize: '12px', fontWeight: '800', color: 'var(--text-main)', background: isCritical ? 'rgba(225, 29, 72, 0.2)' : 'var(--card-alt)', padding: '4px 8px', borderRadius: '6px', fontFamily: 'monospace' }}>{incident.code}</span>
                           {isCritical && <span style={{ fontSize: '10px', background: '#e11d48', color: 'white', padding: '2px 6px', borderRadius: '4px', fontWeight: '800', animation: 'pulse 2s infinite' }}>CRITICAL</span>}
                         </div>
                         {getStatusBadge(incident.status)}
                       </div>
                       <div style={{ fontSize: '15px', fontWeight: '800', color: 'var(--text-main)' }}>{incident.type}</div>
                       <div style={{ fontSize: '13px', color: 'var(--text-muted)' }}>{incident.location_address || 'Coordinates Only'}</div>
-                      <div style={{ fontSize: '12px', color: 'var(--text-light)', display: 'flex', justifyContent: 'space-between', borderTop: '1px solid #f1f5f9', paddingTop: '10px', marginTop: '4px' }}>
+                      <div style={{ fontSize: '12px', color: 'var(--text-light)', display: 'flex', justifyContent: 'space-between', borderTop: '1px solid var(--border-color)', paddingTop: '10px', marginTop: '4px' }}>
                         <span>{new Date(incident.created_at).toLocaleString([], { month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit' })}</span>
                         <span style={{ fontWeight: '600', color: 'var(--primary-color)' }}>View Details →</span>
                       </div>
@@ -689,16 +713,16 @@ const IncidentList = () => {
                       <tr 
                         key={incident.id} 
                         style={{ 
-                          background: isCritical ? '#fff1f2' : 'white', 
-                          border: isCritical ? '1px solid #ffe4e6' : '1px solid transparent',
+                          background: isCritical ? 'rgba(225, 29, 72, 0.10)' : 'var(--card-bg)', 
+                          border: isCritical ? '1px solid rgba(225, 29, 72, 0.35)' : '1px solid transparent',
                           boxShadow: '0 2px 8px rgba(0,0,0,0.02)',
                           transition: 'background 0.2s'
                         }}
-                        onMouseOver={e => e.currentTarget.style.background = isCritical ? '#ffe4e6' : '#f8fafc'}
-                        onMouseOut={e => e.currentTarget.style.background = isCritical ? '#fff1f2' : 'white'}
+                        onMouseOver={e => e.currentTarget.style.background = isCritical ? 'rgba(225, 29, 72, 0.16)' : 'var(--card-alt)'}
+                        onMouseOut={e => e.currentTarget.style.background = isCritical ? 'rgba(225, 29, 72, 0.10)' : 'var(--card-bg)'}
                       >
                         <td style={{ padding: '16px', borderRadius: '12px 0 0 12px', borderLeft: isCritical ? '4px solid #e11d48' : '4px solid transparent' }}>
-                          <span style={{ fontSize: '13px', fontWeight: '800', fontFamily: 'monospace', color: 'var(--text-main)', background: isCritical ? '#fecdd3' : '#f1f5f9', padding: '4px 8px', borderRadius: '6px' }}>
+                          <span style={{ fontSize: '13px', fontWeight: '800', fontFamily: 'monospace', color: 'var(--text-main)', background: isCritical ? 'rgba(225, 29, 72, 0.2)' : 'var(--card-alt)', padding: '4px 8px', borderRadius: '6px' }}>
                             {incident.code}
                           </span>
                         </td>
@@ -786,10 +810,10 @@ const IncidentList = () => {
 
         {/* Pagination Controls */}
         {totalPages > 1 && (
-          <div className="no-print" style={{ padding: '20px', borderTop: '1px solid var(--border-color)', background: '#f8fafc', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
+          <div className="no-print" style={{ padding: '20px', borderTop: '1px solid var(--border-color)', background: 'var(--card-alt)', display: 'flex', justifyContent: 'center', alignItems: 'center', gap: '8px' }}>
             <button 
               className="btn btn-secondary"
-              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
               disabled={currentPage === 1}
               onClick={() => setCurrentPage(prev => prev - 1)}
             >
@@ -812,7 +836,7 @@ const IncidentList = () => {
                       alignItems: 'center', 
                       justifyContent: 'center',
                       borderRadius: '12px',
-                      backgroundColor: currentPage === pg ? 'var(--primary-color)' : '#ffffff',
+                      backgroundColor: currentPage === pg ? 'var(--primary-color)' : 'var(--card-bg)',
                       color: currentPage === pg ? '#ffffff' : 'var(--text-main)',
                       fontWeight: '800',
                       border: currentPage === pg ? 'none' : '1px solid var(--border-color)',
@@ -827,7 +851,7 @@ const IncidentList = () => {
 
             <button 
               className="btn btn-secondary"
-              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+              style={{ height: '40px', width: '40px', padding: '0', display: 'flex', alignItems: 'center', justifyContent: 'center', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
               disabled={currentPage === totalPages}
               onClick={() => setCurrentPage(prev => prev + 1)}
             >

@@ -4,88 +4,36 @@ import axios from 'axios';
 import MapPicker from '../components/MapPicker';
 import { AlertTriangle, Upload, Check, MapPin, Flame, HeartPulse, Droplets, WifiOff, Car, ShieldAlert, HelpCircle, Copy, Signal, PhoneCall, ArrowRight, ArrowLeft } from 'lucide-react';
 import { hapticTap, hapticSuccess, hapticEmergency, hapticError } from '../utils/haptics';
+import { copyTextSafe } from '../utils/clipboard';
 import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
+import { fileToBase64, saveOfflineIncidentDraft, syncOfflineIncidentDraft } from '../utils/offlineQueue';
 
 const INCIDENT_TYPES = [
-  { value: 'Fire',     label: 'Fire',     icon: Flame,       color: '#e74c3c', bg: 'rgba(231,76,60,0.08)'   },
-  { value: 'Medical',  label: 'Medical',  icon: HeartPulse,  color: '#27ae60', bg: 'rgba(39,174,96,0.08)'   },
-  { value: 'Flood',    label: 'Flood',    icon: Droplets,    color: '#2980b9', bg: 'rgba(41,128,185,0.08)'  },
-  { value: 'Accident', label: 'Accident', icon: Car,         color: '#e67e22', bg: 'rgba(230,126,34,0.08)'  },
-  { value: 'Crime',    label: 'Crime',    icon: ShieldAlert, color: '#8e44ad', bg: 'rgba(142,68,173,0.08)'  },
-  { value: 'Other',    label: 'Other',    icon: HelpCircle,  color: '#7f8c8d', bg: 'rgba(127,140,141,0.08)' },
+  { value: 'Fire',      label: 'Fire',      icon: Flame,         color: '#e74c3c', bg: 'rgba(231,76,60,0.08)'   },
+  { value: 'Medical',   label: 'Medical',   icon: HeartPulse,    color: '#27ae60', bg: 'rgba(39,174,96,0.08)'   },
+  { value: 'Flood',     label: 'Flood',     icon: Droplets,      color: '#2980b9', bg: 'rgba(41,128,185,0.08)'  },
+  { value: 'Landslide', label: 'Landslide', icon: AlertTriangle, color: '#d35400', bg: 'rgba(211,84,0,0.08)'    },
+  { value: 'Accident',  label: 'Accident',  icon: Car,           color: '#e67e22', bg: 'rgba(230,126,34,0.08)'  },
+  { value: 'Crime',     label: 'Crime',     icon: ShieldAlert,   color: '#8e44ad', bg: 'rgba(142,68,173,0.08)'  },
+  { value: 'Other',     label: 'Other',     icon: HelpCircle,    color: '#7f8c8d', bg: 'rgba(127,140,141,0.08)' },
 ];
 
-// IndexedDB Helper for Offline Sync (supports Images)
-const fileToBase64 = (file) => new Promise((resolve, reject) => {
-  const reader = new FileReader();
-  reader.readAsDataURL(file);
-  reader.onload = () => resolve(reader.result);
-  reader.onerror = error => reject(error);
-});
-
-const dataURItoBlob = (dataURI) => {
-  const byteString = atob(dataURI.split(',')[1]);
-  const mimeString = dataURI.split(',')[0].split(':')[1].split(';')[0];
-  const ab = new ArrayBuffer(byteString.length);
-  const ia = new Uint8Array(ab);
-  for (let i = 0; i < byteString.length; i++) {
-      ia[i] = byteString.charCodeAt(i);
-  }
-  return new Blob([ab], {type: mimeString});
-};
-
-const saveToIndexedDB = (payloadObj) => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('OfflineSyncDB', 1);
-    request.onupgradeneeded = (e) => e.target.result.createObjectStore('incidents', { keyPath: 'id' });
-    request.onsuccess = (e) => {
-      const db = e.target.result;
-      const tx = db.transaction('incidents', 'readwrite');
-      tx.objectStore('incidents').put({ id: 'draft_1', ...payloadObj });
-      tx.oncomplete = () => resolve();
-    };
-    request.onerror = (e) => reject(e);
-  });
-};
-
-const getFromIndexedDB = () => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('OfflineSyncDB', 1);
-    request.onupgradeneeded = (e) => e.target.result.createObjectStore('incidents', { keyPath: 'id' });
-    request.onsuccess = (e) => {
-      const db = e.target.result;
-      const tx = db.transaction('incidents', 'readonly');
-      const getReq = tx.objectStore('incidents').get('draft_1');
-      getReq.onsuccess = () => resolve(getReq.result);
-    };
-    request.onerror = (e) => reject(e);
-  });
-};
-
-const clearIndexedDB = () => {
-  return new Promise((resolve, reject) => {
-    const request = indexedDB.open('OfflineSyncDB', 1);
-    request.onsuccess = (e) => {
-      const db = e.target.result;
-      const tx = db.transaction('incidents', 'readwrite');
-      tx.objectStore('incidents').delete('draft_1');
-      tx.oncomplete = () => resolve();
-    };
-  });
-};
+const DEFAULT_JAMINDAN_LAT = 11.4287;
+const DEFAULT_JAMINDAN_LNG = 122.4842;
 
 const ReportIncident = () => {
   const dynamicDetailsRef = useRef(null);
   const errorTopRef = useRef(null);
+  const locationManuallyEditedRef = useRef(false);
   const [type, setType] = useState('');
   const [details, setDetails] = useState({});
   const [locationText, setLocationText] = useState('');
   const [description, setDescription] = useState('');
   const [photo, setPhoto] = useState(null);
   const [photoPreview, setPhotoPreview] = useState(null);
-  const [lat, setLat] = useState(11.4287);
-  const [lng, setLng] = useState(122.4842);
+  const [lat, setLat] = useState(null);
+  const [lng, setLng] = useState(null);
   const [error, setError] = useState('');
   const [success, setSuccess] = useState('');
   const [loading, setLoading] = useState(false);
@@ -103,47 +51,18 @@ const ReportIncident = () => {
   useEffect(() => {
     const handleOnline = async () => {
       setIsOffline(false);
-      // Legacy fallback
-      const savedPayload = localStorage.getItem('offline_incident_payload');
-      if (savedPayload) {
-        try {
-          const payload = JSON.parse(savedPayload);
-          const res = await axios.post('/api/incidents', payload);
-          localStorage.removeItem('offline_incident_payload');
-          alert('Your offline report has been successfully auto-submitted! (Code: ' + res.data.code + ')');
-          window.location.href = '/incidents/' + res.data.incidentId;
-          return;
-        } catch (err) { console.error('Failed to sync legacy offline report', err); }
-      }
-
-      // New IndexedDB logic
       try {
-        const savedData = await getFromIndexedDB();
-        if (savedData) {
-          const formData = new FormData();
-          formData.append('type', savedData.type);
-          formData.append('description', savedData.description);
-          formData.append('location_lat', savedData.location_lat);
-          formData.append('location_lng', savedData.location_lng);
-          formData.append('location_address', savedData.location_address);
-          if (savedData.details) formData.append('details', savedData.details);
-          
-          if (savedData.photoBase64) {
-            const blob = dataURItoBlob(savedData.photoBase64);
-            formData.append('photo', blob, 'offline_photo.jpg');
-          } else if (savedData.photo) {
-            const fileName = savedData.photo.name || 'offline_photo.jpg';
-            formData.append('photo', savedData.photo, fileName);
-          }
-          
-          const res = await axios.post('/api/incidents', formData, { headers: { 'Content-Type': 'multipart/form-data' } });
-          await clearIndexedDB();
-          alert('Your offline report (with photo) has been successfully auto-submitted! (Code: ' + res.data.code + ')');
-          window.location.href = '/incidents/' + res.data.incidentId;
+        const res = await syncOfflineIncidentDraft();
+        if (res && res.synced && res.incidentId) {
+          alert(
+            res.hasPhoto
+              ? `Your offline report (with photo) has been successfully auto-submitted! (Code: ${res.code})`
+              : `Your offline report has been successfully auto-submitted! (Code: ${res.code})`
+          );
+          window.location.href = '/incidents/' + res.incidentId;
         }
       } catch (err) {
-        alert('Failed to auto-submit offline report: ' + err.message);
-        console.error('Failed to sync IndexedDB offline report', err);
+        console.error('Failed to sync offline incident draft', err);
       }
     };
     const handleOffline = () => setIsOffline(true);
@@ -302,23 +221,71 @@ const ReportIncident = () => {
     hapticEmergency();
     setLoading(true); setError(''); setSuccess('');
 
+    const submitLat = lat !== null && Number.isFinite(Number(lat)) ? Number(lat) : DEFAULT_JAMINDAN_LAT;
+    const submitLng = lng !== null && Number.isFinite(Number(lng)) ? Number(lng) : DEFAULT_JAMINDAN_LNG;
+
+    const saveDraftOffline = async (resolvedAddress) => {
+      try {
+        let base64Photo = null;
+        if (photo) {
+          base64Photo = await fileToBase64(photo);
+        }
+        const offlineData = {
+          type,
+          description: `[Location Details: ${locationText.trim()}] ${description.trim()}`,
+          location_lat: submitLat,
+          location_lng: submitLng,
+          location_address: resolvedAddress,
+          details: Object.keys(details).length > 0 ? JSON.stringify(details) : null,
+          photoBase64: base64Photo
+        };
+        await saveOfflineIncidentDraft(offlineData);
+      } catch (idbErr) {
+        console.error('IDB Save failed', idbErr);
+      }
+
+      hapticSuccess();
+      setSuccess('offline');
+      setLoading(false);
+      alert("No Internet Connection.\n\nYour report has been saved as an Offline Draft! It will automatically submit to the Command Center as soon as your phone reconnects to the internet.");
+      document.querySelector('.main-content')?.scrollTo({ top: 0, behavior: 'smooth' });
+      window.scrollTo({ top: 0, behavior: 'smooth' });
+    };
+
     if (!navigator.onLine) {
-      // We will let the fetch execute so Workbox Background Sync intercepts and queues it!
-      console.log("Offline detected. Proceeding to submit so Workbox Background Sync queues the request.");
+      await saveDraftOffline(locationText.trim());
+      return;
     }
 
     let isMultipart = false;
     const formData = new FormData();
-    let address = locationText;
-    try {
-      const geoRes = await axios.get(`https://nominatim.openstreetmap.org/reverse?format=json&lat=${lat}&lon=${lng}`, { timeout: 3000 });
-      if (geoRes.data && geoRes.data.display_name) address = geoRes.data.display_name.split(',').slice(0, 3).join(', ');
-    } catch (e) { console.warn('Reverse geocode failed', e); }
+    // Preserve manually edited locationText; only fallback to Nominatim when no manual text was entered
+    let address = locationText.trim();
+    if (!address || !locationManuallyEditedRef.current) {
+      try {
+        const controller = new AbortController();
+        const timeoutId = setTimeout(() => controller.abort(), 3000);
+        try {
+          const geoRes = await fetch(
+            `https://nominatim.openstreetmap.org/reverse?format=json&lat=${encodeURIComponent(submitLat)}&lon=${encodeURIComponent(submitLng)}`,
+            { signal: controller.signal }
+          );
+          if (geoRes.ok) {
+            const geoData = await geoRes.json();
+            if (geoData && geoData.display_name && !locationManuallyEditedRef.current) {
+              address = geoData.display_name.split(',').slice(0, 3).join(', ');
+            }
+          }
+        } finally {
+          clearTimeout(timeoutId);
+        }
+      } catch (e) { console.warn('Reverse geocode failed', e); }
+    }
 
     formData.append('type', type);
     formData.append('description', `[Location Details: ${locationText.trim()}] ${description.trim()}`);
-    formData.append('location_lat', lat);
-    formData.append('location_lng', lng);
+    formData.append('location_lat', submitLat);
+    formData.append('location_lng', submitLng);
     formData.append('location_address', address);
     if (Object.keys(details).length > 0) formData.append('details', JSON.stringify(details));
     if (photo) { formData.append('photo', photo); isMultipart = true; }
@@ -327,7 +294,7 @@ const ReportIncident = () => {
     let config = { headers: { 'Content-Type': 'multipart/form-data' } };
     
     if (!isMultipart) {
-      payload = { type, description: `[Location Details: ${locationText.trim()}] ${description.trim()}`, location_lat: lat, location_lng: lng, location_address: address };
+      payload = { type, description: `[Location Details: ${locationText.trim()}] ${description.trim()}`, location_lat: submitLat, location_lng: submitLng, location_address: address };
       if (Object.keys(details).length > 0) payload.details = JSON.stringify(details);
       config = {};
     }
@@ -338,35 +305,8 @@ const ReportIncident = () => {
       setSuccess(`Report submitted! Code: ${res.data.code}`);
       setTimeout(() => navigate(`/incidents/${res.data.incidentId}`), 2000);
     } catch (err) {
-      if (!navigator.onLine || err.message === 'Network Error') {
-        const prepareAndSave = async () => {
-          try {
-            let base64Photo = null;
-            if (photo) {
-              base64Photo = await fileToBase64(photo);
-            }
-            const offlineData = {
-              type,
-              description: `[Location Details: ${locationText.trim()}] ${description.trim()}`,
-              location_lat: lat,
-              location_lng: lng,
-              location_address: address,
-              details: Object.keys(details).length > 0 ? JSON.stringify(details) : null,
-              photoBase64: base64Photo
-            };
-            await saveToIndexedDB(offlineData);
-          } catch (e) {
-            console.error('IDB Save failed', e);
-          }
-        };
-        await prepareAndSave();
-
-        hapticSuccess();
-        setSuccess('offline');
-        setLoading(false);
-        alert("No Internet Connection.\n\nYour report has been saved as an Offline Draft! It will automatically submit to the Command Center as soon as your phone reconnects to the internet.");
-        document.querySelector('.main-content')?.scrollTo({ top: 0, behavior: 'smooth' });
-        window.scrollTo({ top: 0, behavior: 'smooth' });
+      if (!navigator.onLine || err.message === 'Network Error' || !err.response) {
+        await saveDraftOffline(address);
       } else {
         hapticError();
         setError((err.response?.data?.message || 'Failed') + ': ' + (err.response?.data?.errorDetails || err.message));
@@ -433,7 +373,9 @@ const ReportIncident = () => {
       : '';
 
     const reporterInfo = user ? `\nReporter: ${user.full_name || user.username} (${user.phone || 'No phone'})` : '';
-    const coordsInfo = (lat && lng) ? `\nGPS: ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}` : '';
+    const coordsInfo = (lat != null && lng != null && Number.isFinite(Number(lat)) && Number.isFinite(Number(lng)))
+      ? `\nGPS: ${Number(lat).toFixed(5)}, ${Number(lng).toFixed(5)}`
+      : '';
 
     return `EMERGENCY REPORT\nType: ${type || 'Emergency'}\nLocation: ${locationText || 'Jamindan'}${coordsInfo}${detailsBlock}\nDetails: ${description || 'Immediate emergency response requested.'}${reporterInfo}`;
   };
@@ -444,12 +386,16 @@ const ReportIncident = () => {
     return `sms:${getTargetHotline()}${separator}body=${encodeURIComponent(generateSmsText())}`;
   };
 
-  const handleCopySms = () => {
+  const handleCopySms = async () => {
     const smsText = generateSmsText();
-    navigator.clipboard.writeText(smsText);
-    hapticSuccess();
-    setSmsCopied(true);
-    setTimeout(() => setSmsCopied(false), 3000);
+    const ok = await copyTextSafe(smsText);
+    if (ok) {
+      hapticSuccess();
+      setSmsCopied(true);
+      setTimeout(() => setSmsCopied(false), 3000);
+    } else {
+      alert('Unable to copy SMS text automatically on this browser.');
+    }
   };
 
   const renderDynamicFields = () => {
@@ -967,7 +913,11 @@ const ReportIncident = () => {
                   className="form-input"
                   style={{ paddingRight: '40px', fontSize: '16px' }}
                   value={locationText}
-                  onChange={(e) => setLocationText(e.target.value)}
+                  onChange={(e) => {
+                    const val = e.target.value;
+                    locationManuallyEditedRef.current = val.trim().length > 0;
+                    setLocationText(val);
+                  }}
                   placeholder={t('locationPlaceholder')}
                   required
                 />
@@ -1171,3 +1121,4 @@ const ReportIncident = () => {
 };
 
 export default ReportIncident;
+

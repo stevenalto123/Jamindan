@@ -174,8 +174,8 @@ const Hotlines = () => {
     }
   };
 
-  const handleCall = async (e, hotline, number) => {
-    e.preventDefault();
+  const handleCall = (hotline, number) => {
+    // Do NOT call e.preventDefault() or await network calls — let native <a href="tel:..."> open the dialer immediately
     hapticEmergency();
     const newRecent = { ...hotline, contact_number: number };
     setRecentHotlines(prev => {
@@ -185,11 +185,19 @@ const Hotlines = () => {
       return updated;
     });
     try {
-      await axios.post('/api/emergency/hotlines/log', { hotline_name: hotline.agency_name, hotline_number: number });
+      const baseUrl = (axios.defaults.baseURL || '').replace(/\/+$/, '');
+      const token = sessionStorage.getItem('token') || localStorage.getItem('token');
+      const headers = { 'Content-Type': 'application/json' };
+      if (token) headers['Authorization'] = `Bearer ${token}`;
+      fetch(`${baseUrl}/api/emergency/hotlines/log`, {
+        method: 'POST',
+        headers,
+        body: JSON.stringify({ hotline_name: hotline.agency_name, hotline_number: number }),
+        keepalive: true
+      }).catch(() => {});
     } catch (err) {
-      console.warn('Failed to log call intent', err);
+      // Non-blocking telemetry
     }
-    window.location.href = `tel:${number.replace(/\s+/g, '').replace(/[()]/g, '')}`;
   };
 
   const clearRecent = () => {
@@ -361,7 +369,7 @@ const Hotlines = () => {
                   </button>
                   <a
                     href={`tel:${num.replace(/\s+/g, '').replace(/[()]/g, '')}`}
-                    onClick={(e) => handleCall(e, hotline, num)}
+                    onClick={() => handleCall(hotline, num)}
                     style={{
                       fontSize: isMobile ? '13px' : '12px',
                       fontWeight: '700',
@@ -590,7 +598,7 @@ const Hotlines = () => {
                   </div>
                   <a
                     href={`tel:${primaryNum.replace(/\s+/g, '').replace(/[()]/g, '')}`}
-                    onClick={(e) => handleCall(e, hotline, primaryNum)}
+                    onClick={() => handleCall(hotline, primaryNum)}
                     style={{
                       padding: isMobile ? '7px 12px' : '5px 10px',
                       height: isMobile ? '34px' : 'auto',

@@ -94,6 +94,8 @@ const UserProfile = () => {
     }
   }, [user]);
 
+  const todayISO = new Date().toLocaleDateString('en-CA');
+
   const handleUpdateProfile = async (e) => {
     e.preventDefault();
     scrollToAlert();
@@ -106,7 +108,19 @@ const UserProfile = () => {
       setError('Primary phone number must be a valid 11-digit number starting with 09.');
       return;
     }
-    if (age < 0) {
+    if (dateOfBirth) {
+      const [yr, mo, dy] = dateOfBirth.split('-').map(Number);
+      if (yr && mo && dy) {
+        const dobDate = new Date(yr, mo - 1, dy);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        if (dobDate > today) {
+          setError('Date of birth cannot be in the future.');
+          return;
+        }
+      }
+    }
+    if (age !== '' && Number(age) < 0) {
       setError('Date of birth cannot be in the future.');
       return;
     }
@@ -231,7 +245,7 @@ const UserProfile = () => {
         <div style={{ position: 'relative', flexShrink: 0 }}>
           {user?.avatar ? (
             <img 
-              src={user.avatar.startsWith('http') ? user.avatar : `https://jamindan.onrender.com${user.avatar}`} 
+              src={(user.avatar.startsWith('http') || user.avatar.startsWith('data:')) ? user.avatar : `https://jamindan.onrender.com${user.avatar}`} 
               alt={user.full_name || 'User'} 
               style={{ width: isMobile ? '72px' : '80px', height: isMobile ? '72px' : '80px', borderRadius: '50%', objectFit: 'cover', border: '3px solid #10b981' }} 
             />
@@ -380,8 +394,8 @@ const UserProfile = () => {
 
             <form onSubmit={handleUpdateProfile} style={{ display: 'flex', flexDirection: 'column', gap: '16px', marginTop: '16px' }}>
               {user?.role !== 'Admin' && (
-                <div style={{ padding: '12px 14px', backgroundColor: '#eef2ff', color: '#3730a3', borderRadius: '10px', fontSize: '13px', display: 'flex', alignItems: 'flex-start', gap: '10px', lineHeight: '1.4', border: '1px solid #c7d2fe' }}>
-                  <ShieldCheck size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#4f46e5' }} />
+                <div style={{ padding: '12px 14px', backgroundColor: 'rgba(79, 70, 229, 0.1)', color: 'var(--text-main)', borderRadius: '10px', fontSize: '13px', display: 'flex', alignItems: 'flex-start', gap: '10px', lineHeight: '1.4', border: '1px solid rgba(79, 70, 229, 0.3)' }}>
+                  <ShieldCheck size={18} style={{ flexShrink: 0, marginTop: '2px', color: '#6366f1' }} />
                   <div>
                     <strong style={{ display: 'block', marginBottom: '2px' }}>Identity Locked</strong>
                     Identity fields are secured. Please visit the Jamindan Municipal Hall or your local Barangay Hall to request corrections to your account.
@@ -392,14 +406,14 @@ const UserProfile = () => {
               {/* Username */}
               <div className="form-group" style={{ margin: 0 }}>
                 <label className="form-label" style={{ display: 'flex', alignItems: 'center', gap: '4px' }}>
-                  {t('usernameLabel')} <Lock size={12} style={{ color: '#888' }} />
+                  {t('usernameLabel')} <Lock size={12} style={{ color: 'var(--text-muted)' }} />
                 </label>
                 <input 
                   type="text" 
                   className="form-input" 
                   value={user?.username || ''} 
                   disabled 
-                  style={{ backgroundColor: '#f0f2f0', color: '#666', cursor: 'not-allowed', width: '100%' }} 
+                  style={{ backgroundColor: 'var(--card-alt)', color: 'var(--text-muted)', cursor: 'not-allowed', width: '100%' }} 
                 />
               </div>
 
@@ -407,15 +421,15 @@ const UserProfile = () => {
               <div style={{ display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '12px' }}>
                 <div className="form-group" style={{ margin: 0, flex: 1 }}>
                   <label className="form-label">
-                    {t('fullNameLabel')} {user?.role !== 'Admin' && <Lock size={12} style={{ marginLeft: '4px', color: '#888', display: 'inline-block', verticalAlign: 'middle' }} />}
+                    {t('fullNameLabel')} {user?.role !== 'Admin' && <Lock size={12} style={{ marginLeft: '4px', color: 'var(--text-muted)', display: 'inline-block', verticalAlign: 'middle' }} />}
                   </label>
                   <input 
                     type="text" 
                     className="form-input" 
                     value={fullName} 
-                    onChange={(e) => setFullName(e.target.value)} 
+                    onChange={(e) => setFullName(e.target.value.replace(/[^A-Za-zñÑáéíóúÁÉÍÓÚ \-\'\.]/g, ''))} 
                     disabled={user?.role !== 'Admin'} 
-                    style={{ backgroundColor: user?.role !== 'Admin' ? '#f0f2f0' : 'white', color: user?.role !== 'Admin' ? '#666' : 'inherit', cursor: user?.role !== 'Admin' ? 'not-allowed' : 'text', width: '100%' }} 
+                    style={{ backgroundColor: user?.role !== 'Admin' ? 'var(--card-alt)' : 'var(--bg-color)', color: user?.role !== 'Admin' ? 'var(--text-muted)' : 'var(--text-main)', cursor: user?.role !== 'Admin' ? 'not-allowed' : 'text', width: '100%' }} 
                   />
                 </div>
 
@@ -457,6 +471,7 @@ const UserProfile = () => {
                   </label>
                   <input 
                     type="date" 
+                    max={todayISO}
                     className="form-input" 
                     style={{ width: '100%', boxSizing: 'border-box', fontSize: '16px', backgroundColor: user?.role !== 'Admin' ? 'var(--card-alt)' : 'var(--bg-color)', color: user?.role !== 'Admin' ? 'var(--text-muted)' : 'var(--text-main)', cursor: user?.role !== 'Admin' ? 'not-allowed' : 'text' }}
                     value={dateOfBirth} 
@@ -470,7 +485,12 @@ const UserProfile = () => {
                           let calcAge = today.getFullYear() - yr;
                           const m = (today.getMonth() + 1) - mo;
                           if (m < 0 || (m === 0 && today.getDate() < dy)) calcAge--;
-                          if (calcAge >= 0) setAge(calcAge);
+                          if (calcAge < 0) {
+                            setError('Date of birth cannot be in the future.');
+                          } else {
+                            setAge(calcAge);
+                            setError(prev => prev === 'Date of birth cannot be in the future.' ? '' : prev);
+                          }
                         }
                       }
                     }}
@@ -482,7 +502,7 @@ const UserProfile = () => {
                   <input 
                     type="number" 
                     className="form-input" 
-                    style={{ width: '100%', backgroundColor: user?.role !== 'Admin' ? '#f0f2f0' : 'white', color: user?.role !== 'Admin' ? '#666' : 'inherit', cursor: user?.role !== 'Admin' ? 'not-allowed' : 'text' }}
+                    style={{ width: '100%', backgroundColor: user?.role !== 'Admin' ? 'var(--card-alt)' : 'var(--bg-color)', color: user?.role !== 'Admin' ? 'var(--text-muted)' : 'var(--text-main)', cursor: user?.role !== 'Admin' ? 'not-allowed' : 'text' }}
                     value={age}
                     onChange={(e) => setAge(e.target.value)}
                     disabled={user?.role !== 'Admin'}
@@ -518,20 +538,20 @@ const UserProfile = () => {
                   </div>
 
                   {/* Medical Info Section */}
-                  <div style={{ border: '1px solid #fed7aa', backgroundColor: '#fffbeb', borderRadius: '12px', padding: '16px', marginTop: '6px' }}>
+                  <div style={{ border: '1px solid rgba(245, 158, 11, 0.35)', backgroundColor: 'rgba(245, 158, 11, 0.08)', borderRadius: '12px', padding: '16px', marginTop: '6px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
                       <Heart size={18} style={{ color: '#e11d48' }} />
-                      <h4 style={{ fontSize: '15px', fontWeight: '700', color: '#9a3412', margin: 0 }}>
+                      <h4 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
                         {t('medicalInfoHeading') || 'Emergency Medical Information'}
                       </h4>
                     </div>
-                    <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: '#78350f', lineHeight: '1.4' }}>
+                    <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--text-light)', lineHeight: '1.4' }}>
                       This info is securely shared with Jamindan MDRRMO responders during active rescue operations.
                     </p>
                     
                     <div className="form-group" style={{ marginBottom: '12px' }}>
                       <label className="form-label">{t('bloodTypeLabel')}</label>
-                      <select className="form-select" value={bloodType} onChange={(e) => setBloodType(e.target.value)} style={{ width: '100%', background: '#ffffff' }}>
+                      <select className="form-select" value={bloodType} onChange={(e) => setBloodType(e.target.value)} style={{ width: '100%', background: 'var(--card-bg)', color: 'var(--text-main)' }}>
                         <option value="">{t('unknownSelect')}</option>
                         <option value="A+">A+</option>
                         <option value="A-">A-</option>
@@ -552,7 +572,7 @@ const UserProfile = () => {
                         value={allergies} 
                         onChange={(e) => setAllergies(e.target.value)} 
                         rows={2} 
-                        style={{ resize: 'vertical', minHeight: '60px', width: '100%', background: '#ffffff' }} 
+                        style={{ resize: 'vertical', minHeight: '60px', width: '100%', background: 'var(--card-bg)', color: 'var(--text-main)' }} 
                       />
                     </div>
 
@@ -564,20 +584,20 @@ const UserProfile = () => {
                         value={medicalConditions} 
                         onChange={(e) => setMedicalConditions(e.target.value)} 
                         rows={2} 
-                        style={{ resize: 'vertical', minHeight: '60px', width: '100%', background: '#ffffff' }} 
+                        style={{ resize: 'vertical', minHeight: '60px', width: '100%', background: 'var(--card-bg)', color: 'var(--text-main)' }} 
                       />
                     </div>
                   </div>
 
                   {/* Emergency Contact Section */}
-                  <div style={{ border: '1px solid #bfdbfe', backgroundColor: '#eff6ff', borderRadius: '12px', padding: '16px', marginTop: '6px' }}>
+                  <div style={{ border: '1px solid rgba(59, 130, 246, 0.35)', backgroundColor: 'rgba(59, 130, 246, 0.08)', borderRadius: '12px', padding: '16px', marginTop: '6px' }}>
                     <div style={{ display: 'flex', alignItems: 'center', gap: '8px', marginBottom: '8px' }}>
-                      <Phone size={18} style={{ color: '#2563eb' }} />
-                      <h4 style={{ fontSize: '15px', fontWeight: '700', color: '#1e40af', margin: 0 }}>
+                      <Phone size={18} style={{ color: '#3b82f6' }} />
+                      <h4 style={{ fontSize: '15px', fontWeight: '700', color: 'var(--text-main)', margin: 0 }}>
                         {t('emergencyContactHeading') || 'Primary Emergency Contact'}
                       </h4>
                     </div>
-                    <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: '#1e3a8a', lineHeight: '1.4' }}>
+                    <p style={{ margin: '0 0 12px 0', fontSize: '12px', color: 'var(--text-light)', lineHeight: '1.4' }}>
                       Someone MDRRMO can reach immediately on your behalf during an emergency.
                     </p>
                     
@@ -590,7 +610,7 @@ const UserProfile = () => {
                           placeholder={t('contactNamePlaceholder')} 
                           value={emergencyContactName} 
                           onChange={(e) => setEmergencyContactName(e.target.value)} 
-                          style={{ width: '100%', background: '#ffffff' }}
+                          style={{ width: '100%', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                         />
                       </div>
 
@@ -606,7 +626,7 @@ const UserProfile = () => {
                             if (val.length > 11) val = val.slice(0, 11);
                             setEmergencyContactPhone(val);
                           }} 
-                          style={{ width: '100%', background: '#ffffff' }}
+                          style={{ width: '100%', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                         />
                       </div>
                     </div>
@@ -659,7 +679,7 @@ const UserProfile = () => {
                       transform: 'translateY(-50%)', 
                       background: 'none', 
                       border: 'none', 
-                      color: '#64748b', 
+                      color: 'var(--text-muted)', 
                       cursor: 'pointer', 
                       width: '40px', 
                       height: '40px', 
@@ -697,7 +717,7 @@ const UserProfile = () => {
                       transform: 'translateY(-50%)', 
                       background: 'none', 
                       border: 'none', 
-                      color: '#64748b', 
+                      color: 'var(--text-muted)', 
                       cursor: 'pointer', 
                       width: '40px', 
                       height: '40px', 
@@ -710,7 +730,7 @@ const UserProfile = () => {
                     {showNewPassword ? <EyeOff size={18} /> : <Eye size={18} />}
                   </button>
                 </div>
-                <div style={{ fontSize: '12px', color: '#64748b', marginTop: '6px', lineHeight: '1.4' }}>
+                <div style={{ fontSize: '12px', color: 'var(--text-muted)', marginTop: '6px', lineHeight: '1.4' }}>
                   Must be at least 8 characters with 1 uppercase letter and 1 number.
                 </div>
               </div>
@@ -738,7 +758,7 @@ const UserProfile = () => {
                       transform: 'translateY(-50%)', 
                       background: 'none', 
                       border: 'none', 
-                      color: '#64748b', 
+                      color: 'var(--text-muted)', 
                       cursor: 'pointer', 
                       width: '40px', 
                       height: '40px', 

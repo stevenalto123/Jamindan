@@ -7,8 +7,8 @@ import {
   useLocation 
 } from 'react-router-dom';
 import axios from 'axios';
-import { io } from 'socket.io-client';
 import { AuthProvider, useAuth } from './context/AuthContext';
+import { SocketProvider } from './context/SocketContext';
 import { LanguageProvider } from './context/LanguageContext';
 import { SystemProvider } from './context/SystemContext';
 import { Geolocation } from '@capacitor/geolocation';
@@ -19,7 +19,7 @@ import Header from './components/Header';
 import MobileBottomNav from './components/MobileBottomNav';
 import NotificationHandler from './components/NotificationHandler';
 import EmergencyBroadcastHandler from './components/EmergencyBroadcastHandler';
-import { syncOfflineQueue } from './utils/offlineQueue';
+import { syncOfflineQueue, syncOfflineIncidentDraft } from './utils/offlineQueue';
 
 // Pages
 import Login from './pages/Login';
@@ -114,26 +114,90 @@ const getSafeAudioUnlocked = () => {
 };
 
 window.globalAudioCtx = null;
-let isAudioUnlockedGlobal = getSafeAudioUnlocked();
 
 // Main App Layout Wrapper (Resolves titles dynamically to match templates)
 const AppLayout = ({ children }) => {
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  // HTML5 Audio Elements for iOS bypass
-  const sirenRef = useRef(null);
-  const chimeRef = useRef(null);
   const toggleSidebar = () => setSidebarOpen(!sidebarOpen);
-  const { user } = useAuth();
+  const { user, setUser } = useAuth();
   const [isOffline, setIsOffline] = useState(!navigator.onLine);
-  const [audioUnlocked, setAudioUnlocked] = useState(isAudioUnlockedGlobal);
+  const [audioUnlocked, setAudioUnlocked] = useState(() => getSafeAudioUnlocked());
+  const [goingOnDuty, setGoingOnDuty] = useState(false);
 
   const [installPrompt, setInstallPrompt] = useState(null);
-  
-  // Universal audio unlock on first user click or touch anywhere
+
+  // Keep audio unlock gate synchronized with sessionStorage when switching accounts on shared devices
   useEffect(() => {
+    setAudioUnlocked(getSafeAudioUnlocked());
+  }, [user?.id]);
+
+  // Unlock single canonical Web Audio + HTML5 <audio> pair mounted in NotificationHandler (NO duty mutation)
+  const unlockAudioOnly = () => {
+    try {
+      const AudioCtxClass = window.AudioContext || window.webkitAudioContext;
+      if (AudioCtxClass) {
+        if (!window.globalAudioCtx || window.globalAudioCtx.state === 'closed') {
+          window.globalAudioCtx = new AudioCtxClass();
+        }
+        if (window.globalAudioCtx.state === 'suspended') {
+          window.globalAudioCtx.resume().catch(() => {});
+        }
+        // Play and cleanly stop a brief 50ms silent tone to unlock Web Audio for this session
+        const osc = window.globalAudioCtx.createOscillator();
+        const gain = window.globalAudioCtx.createGain();
+        osc.connect(gain);
+        gain.connect(window.globalAudioCtx.destination);
+        gain.gain.value = 0.000001;
+        const now = window.globalAudioCtx.currentTime;
+        osc.onended = () => {
+          try { osc.disconnect(); gain.disconnect(); } catch (e) {}
+        };
+        osc.start(now);
+        osc.stop(now + 0.05);
+      }
+
+      const sirenEl = document.getElementById('siren-audio');
+      window.sirenAudio = sirenEl;
+      if (sirenEl && sirenEl.paused) {
+        sirenEl.volume = 0.001;
+        sirenEl.play().then(() => {
+          if (window.isAlarmStopped !== false) {
+            sirenEl.pause();
+            sirenEl.currentTime = 0;
+          }
+          sirenEl.volume = 1;
+        }).catch(() => {
+          sirenEl.volume = 1;
+        });
+      }
+
+      const chimeEl = document.getElementById('chime-audio');
+      window.chimeAudio = chimeEl;
+      if (chimeEl && chimeEl.paused) {
+        chimeEl.volume = 0.001;
+        chimeEl.play().then(() => {
+          chimeEl.pause();
+          chimeEl.currentTime = 0;
+          chimeEl.volume = 1;
+        }).catch(() => {
+          chimeEl.volume = 1;
+        });
+      }
+    } catch (e) {
+      console.warn('Audio unlock failed:', e);
+    }
+  };
+
+  // Passive audio pre-warm on first gesture ONLY for non-staff users (never bypasses Responder Go On Duty gate or mutates duty)
+  useEffect(() => {
+    const isStaff = user && (user.role === 'Admin' || user.role === 'Responder');
+    if (isStaff && !audioUnlocked) return;
+
     const unlockOnFirstInteraction = () => {
-      if (!isAudioUnlockedGlobal) {
-        handleUnlockAudio();
+      if (!getSafeAudioUnlocked()) {
+        unlockAudioOnly();
+        setAudioUnlocked(true);
+        try { sessionStorage.setItem('audio_unlocked', 'true'); } catch (storageErr) {}
       }
     };
     window.addEventListener('click', unlockOnFirstInteraction, { once: true });
@@ -142,7 +206,7 @@ const AppLayout = ({ children }) => {
       window.removeEventListener('click', unlockOnFirstInteraction);
       window.removeEventListener('touchstart', unlockOnFirstInteraction);
     };
-  }, []);
+  }, [user?.role, audioUnlocked]);
 
   useEffect(() => {
     const handleBeforeInstallPrompt = (e) => {
@@ -160,9 +224,18 @@ const AppLayout = ({ children }) => {
       } catch (e) {
         console.warn('[OfflineQueue] Sync failed on reconnect:', e);
       }
+      try {
+        const draftRes = await syncOfflineIncidentDraft();
+        if (draftRes && draftRes.synced) {
+          console.log('[OfflineQueue] Successfully auto-synced queued offline incident draft:', draftRes);
+        }
+      } catch (e) {
+        console.warn('[OfflineQueue] Draft sync failed on reconnect:', e);
+      }
     };
-    if (navigator.onLine) {
-      setTimeout(() => handleOnline(), 1000);
+    let startupTimer = null;
+    if (navigator.onLine && user) {
+      startupTimer = setTimeout(() => handleOnline(), 1000);
     }
     const handleOffline = () => setIsOffline(true);
 
@@ -171,11 +244,12 @@ const AppLayout = ({ children }) => {
     window.addEventListener('offline', handleOffline);
 
     return () => {
+      if (startupTimer) clearTimeout(startupTimer);
       window.removeEventListener('beforeinstallprompt', handleBeforeInstallPrompt);
       window.removeEventListener('online', handleOnline);
       window.removeEventListener('offline', handleOffline);
     };
-  }, []);
+  }, [user?.id]);
 
   const handleInstallClick = async () => {
     if (!installPrompt) return;
@@ -197,7 +271,8 @@ const AppLayout = ({ children }) => {
   useEffect(() => {
     if (!user) return;
 
-    let watchId;
+    let watchId = null;
+    let cancelled = false;
     const sendLocation = async (latitude, longitude) => {
       try {
         await axios.put('/api/auth/location', { latitude, longitude });
@@ -215,31 +290,40 @@ const AppLayout = ({ children }) => {
             const req = await Geolocation.requestPermissions();
             if (req.location !== 'granted') return;
           }
+          if (cancelled) return;
           
           // Get initial
           const pos = await Geolocation.getCurrentPosition({ enableHighAccuracy: true });
+          if (cancelled) return;
           sendLocation(pos.coords.latitude, pos.coords.longitude);
 
           // Watch
-          watchId = await Geolocation.watchPosition(
+          const nativeWatchId = await Geolocation.watchPosition(
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 10000 },
             (pos, err) => {
-              if (pos) sendLocation(pos.coords.latitude, pos.coords.longitude);
+              if (!cancelled && pos) sendLocation(pos.coords.latitude, pos.coords.longitude);
             }
           );
+          if (cancelled) {
+            if (nativeWatchId !== null && nativeWatchId !== undefined) {
+              Geolocation.clearWatch({ id: nativeWatchId });
+            }
+            return;
+          }
+          watchId = nativeWatchId;
         } catch (e) {
           console.warn('Native GPS tracking failed', e);
         }
       } else {
         if (navigator.geolocation) {
           navigator.geolocation.getCurrentPosition(
-            (pos) => sendLocation(pos.coords.latitude, pos.coords.longitude),
+            (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude); },
             (err) => console.warn('Initial GPS query failed', err),
             { enableHighAccuracy: true, maximumAge: 0 }
           );
 
           watchId = navigator.geolocation.watchPosition(
-            (pos) => sendLocation(pos.coords.latitude, pos.coords.longitude),
+            (pos) => { if (!cancelled) sendLocation(pos.coords.latitude, pos.coords.longitude); },
             (err) => console.warn('GPS movement watch failed', err),
             { enableHighAccuracy: true, timeout: 15000, maximumAge: 0 }
           );
@@ -250,9 +334,10 @@ const AppLayout = ({ children }) => {
     initTracking();
 
     return () => {
-      if (window.Capacitor && watchId) {
+      cancelled = true;
+      if (window.Capacitor && watchId !== null && watchId !== undefined) {
         Geolocation.clearWatch({ id: watchId });
-      } else if (watchId) {
+      } else if (watchId !== null && watchId !== undefined) {
         navigator.geolocation.clearWatch(watchId);
       }
     };
@@ -326,55 +411,34 @@ const AppLayout = ({ children }) => {
     pageSubtitle = "View and edit user details";
   }
 
-  const handleUnlockAudio = () => {
-    try {
-      if ((!window.globalAudioCtx)) {
-        window.globalAudioCtx = new (window.AudioContext || window.webkitAudioContext)();
-      }
-      if (window.globalAudioCtx.state === 'suspended') {
-        window.globalAudioCtx.resume();
-      }
-      
-      // Play a tiny silent snippet to permanently unlock audio for this session
-      const osc = window.globalAudioCtx.createOscillator();
-      const gain = window.globalAudioCtx.createGain();
-      osc.connect(gain);
-      gain.connect(window.globalAudioCtx.destination);
-      gain.gain.value = 0.000001;
-      osc.start(0);
-        window.sirenAudio = sirenRef.current;
-        if (sirenRef.current) {
-          sirenRef.current.volume = 0.001;
-          sirenRef.current.play().then(() => {
-            sirenRef.current.pause();
-            sirenRef.current.currentTime = 0;
-            sirenRef.current.volume = 1;
-          }).catch(e => console.warn(e));
-        }
+  const handleUnlockAudio = async () => {
+    if (goingOnDuty) return;
+    setGoingOnDuty(true);
 
-        window.chimeAudio = chimeRef.current;
-        if (chimeRef.current) {
-          chimeRef.current.volume = 0.001;
-          chimeRef.current.play().then(() => {
-            chimeRef.current.pause();
-            chimeRef.current.currentTime = 0;
-            chimeRef.current.volume = 1;
-          }).catch(e => console.warn(e));
-        }
-      
+    // 1. Synchronously unlock the canonical Web Audio & <audio> elements inside the user gesture stack
+    unlockAudioOnly();
+
+    // 2. Persist ON DUTY on the server and synchronize AuthContext + cached user storage immediately
+    try {
+      if (user && (user.role === 'Admin' || user.role === 'Responder')) {
+        await axios.put('/api/auth/duty', { is_on_duty: 1 });
+        setUser(prev => {
+          if (!prev) return prev;
+          const updated = { ...prev, is_on_duty: 1 };
+          const serialized = JSON.stringify(updated);
+          try {
+            if (sessionStorage.getItem('token')) sessionStorage.setItem('cached_user', serialized);
+            if (localStorage.getItem('token')) localStorage.setItem('cached_user', serialized);
+          } catch (storageErr) {}
+          return updated;
+        });
+      }
+    } catch (dutyErr) {
+      console.warn('Failed to update on-duty status:', dutyErr);
+    } finally {
       setAudioUnlocked(true);
-      isAudioUnlockedGlobal = true;
       try { sessionStorage.setItem('audio_unlocked', 'true'); } catch (storageErr) {}
-      try {
-        if (user && (user.role === 'Admin' || user.role === 'Responder')) {
-          axios.put('/api/auth/duty', { is_on_duty: 1 }).catch(() => {});
-        }
-      } catch (dutyErr) {}
-    } catch(e) {
-      console.warn("Audio unlock failed:", e);
-      setAudioUnlocked(true); // Fallback so they aren't stuck
-      isAudioUnlockedGlobal = true;
-      try { sessionStorage.setItem('audio_unlocked', 'true'); } catch (storageErr) {}
+      setGoingOnDuty(false);
     }
   };
 
@@ -382,9 +446,6 @@ const AppLayout = ({ children }) => {
   if (user && (user.role === 'Admin' || user.role === 'Responder') && !audioUnlocked) {
     return (
       <div style={{ display: 'flex', flexDirection: 'column', height: '100vh', width: '100vw', alignItems: 'center', justifyContent: 'center', backgroundColor: 'var(--bg-color)', padding: '20px', textAlign: 'center', zIndex: 9999 }}>
-        {/* Render audio elements hidden so refs are populated for unlock */}
-        <audio id="siren-audio" ref={sirenRef} src="/siren.wav" preload="auto" loop style={{display: "none"}}></audio>
-        <audio id="chime-audio" ref={chimeRef} src="/chime.wav" preload="auto" loop style={{display: "none"}}></audio>
         <div style={{ background: 'var(--card-bg)', padding: '40px 30px', borderRadius: '24px', boxShadow: '0 10px 40px rgba(0,0,0,0.1)', maxWidth: '400px', width: '100%' }}>
           <div style={{ width: '80px', height: '80px', background: 'rgba(231, 76, 60, 0.1)', borderRadius: '50%', display: 'flex', alignItems: 'center', justifyContent: 'center', margin: '0 auto 24px' }}>
             <span style={{ fontSize: '40px' }}>🔔</span>
@@ -394,18 +455,18 @@ const AppLayout = ({ children }) => {
             Browser policies require you to click before audio alarms can play. Click the button below to go on duty and enable the emergency siren.
           </p>
           <button 
+            type="button"
+            disabled={goingOnDuty}
             onClick={handleUnlockAudio}
-            style={{ width: '100%', padding: '16px', background: 'var(--danger-color)', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '800', cursor: 'pointer', boxShadow: '0 4px 15px rgba(231, 76, 60, 0.4)' }}
+            style={{ width: '100%', padding: '16px', background: 'var(--danger-color)', color: 'white', border: 'none', borderRadius: '14px', fontSize: '16px', fontWeight: '800', cursor: goingOnDuty ? 'wait' : 'pointer', opacity: goingOnDuty ? 0.8 : 1, boxShadow: '0 4px 15px rgba(231, 76, 60, 0.4)' }}
           >
-            Go On Duty
+            {goingOnDuty ? 'Going On Duty...' : 'Go On Duty'}
           </button>
         </div>
       </div>
     );
   }    return (
       <><div className="app-container">
-        <audio id="siren-audio" ref={sirenRef} src="/siren.wav" preload="auto" loop style={{display: "none"}}></audio>
-        <audio id="chime-audio" ref={chimeRef} src="/chime.wav" preload="auto" loop style={{display: "none"}}></audio>
       <Sidebar 
         isOpen={sidebarOpen} 
         toggleSidebar={toggleSidebar} 
@@ -527,11 +588,12 @@ function App() {
   return (
     <GlobalErrorBoundary>
       <AuthProvider>
-        <NotificationHandler />
-        <LanguageProvider>
-          <SystemProvider>
-            <Router>
-            <EmergencyBroadcastHandler />
+        <SocketProvider>
+          <NotificationHandler />
+          <LanguageProvider>
+            <SystemProvider>
+              <Router>
+              <EmergencyBroadcastHandler />
             <Routes>
               {/* Public Routes */}
               <Route path="/" element={<RootRedirect />} />
@@ -704,9 +766,31 @@ function App() {
           </Router>
         </SystemProvider>
       </LanguageProvider>
+      </SocketProvider>
     </AuthProvider>
     </GlobalErrorBoundary>
   );
 }
 
 export default App;
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

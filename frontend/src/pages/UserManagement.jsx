@@ -43,6 +43,7 @@ const UserManagement = () => {
   const [showModal, setShowModal] = useState(false);
   const [editingUser, setEditingUser] = useState(null); // Null means "Adding" new user
   const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [fullName, setFullName] = useState('');
   const [phone, setPhone] = useState('');
@@ -60,11 +61,11 @@ const UserManagement = () => {
   const [viewImage, setViewImage] = useState(null);
   const [imageRotation, setImageRotation] = useState(0);
 
-  const fetchUsers = async () => {
+  const fetchUsers = async (pageOverride = currentPage) => {
     setLoading(true);
     try {
       const params = {
-        page: currentPage,
+        page: pageOverride,
         limit: 10
       };
       if (search) params.search = search;
@@ -81,13 +82,16 @@ const UserManagement = () => {
   };
 
   useEffect(() => {
-    fetchUsers();
+    fetchUsers(currentPage);
   }, [currentPage, roleFilter]);
 
   const handleSearchSubmit = (e) => {
     e.preventDefault();
-    setCurrentPage(1);
-    fetchUsers();
+    if (currentPage !== 1) {
+      setCurrentPage(1);
+    } else {
+      fetchUsers(1);
+    }
   };
 
   const handleToggleStatus = async (user) => {
@@ -130,6 +134,7 @@ const UserManagement = () => {
   const handleOpenAddModal = () => {
     setEditingUser(null);
     setUsername('');
+    setEmail('');
     setPassword('');
     setFullName('');
     setPhone('');
@@ -146,6 +151,7 @@ const UserManagement = () => {
   const handleOpenEditModal = (u) => {
     setEditingUser(u);
     setUsername(u.username);
+    setEmail(u.email || '');
     setPassword(''); // Leave blank unless changing
     setFullName(u.full_name);
     setPhone(u.phone);
@@ -191,6 +197,10 @@ const UserManagement = () => {
         alert('Password must be at least 8 characters long and contain at least one uppercase letter and one number.');
         return;
       }
+      if (email.trim() && !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+        alert('Please enter a valid email address (or leave blank for default).');
+        return;
+      }
     }
 
     const phoneRegex = /^09\d{9}$/;
@@ -219,6 +229,7 @@ const UserManagement = () => {
       } else {
         const formData = new FormData();
         formData.append('username', username);
+        if (email.trim()) formData.append('email', email.trim().toLowerCase());
         formData.append('password', password || 'DefaultPass123!');
         formData.append('full_name', fullName);
         formData.append('phone', phone);
@@ -253,7 +264,7 @@ const UserManagement = () => {
       case 'Resident': 
         return <span style={{ background: '#dcfce7', color: '#166534', padding: '4px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: '800', border: '1px solid #bbf7d0' }}>Resident</span>;
       default: 
-        return <span style={{ background: '#f1f5f9', color: '#475569', padding: '4px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: '800', border: '1px solid #e2e8f0' }}>{r}</span>;
+        return <span style={{ background: 'var(--card-alt)', color: 'var(--text-light)', padding: '4px 10px', borderRadius: '20px', fontSize: '11px', fontWeight: '800', border: '1px solid var(--border-color)' }}>{r}</span>;
     }
   };
 
@@ -294,7 +305,7 @@ const UserManagement = () => {
                 <input
                   type="text"
                   className="form-input"
-                  style={{ paddingLeft: '40px', height: '44px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+                  style={{ paddingLeft: '40px', height: '44px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                   placeholder="Search by name, username, or phone..."
                   value={search}
                   onChange={(e) => setSearch(e.target.value)}
@@ -309,7 +320,7 @@ const UserManagement = () => {
             <div style={{ minWidth: '160px' }}>
               <select
                 className="form-select"
-                style={{ height: '44px', fontSize: '14px', padding: '0 16px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'white' }}
+                style={{ height: '44px', fontSize: '14px', padding: '0 16px', borderRadius: '12px', border: '1px solid var(--border-color)', background: 'var(--card-bg)', color: 'var(--text-main)' }}
                 value={roleFilter}
                 onChange={(e) => { setRoleFilter(e.target.value); setCurrentPage(1); }}
               >
@@ -335,7 +346,7 @@ const UserManagement = () => {
         ) : (
           <div className="table-responsive">
             <table className="custom-table" style={{ margin: 0 }}>
-              <thead style={{ background: '#f8fafc' }}>
+              <thead style={{ background: 'var(--card-alt)' }}>
                 <tr>
                   <th style={{ padding: '16px 20px', fontSize: '12px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>User Details</th>
                   <th style={{ padding: '16px 20px', fontSize: '12px', color: 'var(--text-muted)', textTransform: 'uppercase', letterSpacing: '0.5px' }}>Contact Info</th>
@@ -363,7 +374,7 @@ const UserManagement = () => {
                       <div style={{ display: 'flex', flexDirection: 'column', gap: '6px', alignItems: 'flex-start' }}>
                         {getRoleBadge(u.role)}
                         {u.role === 'Responder' && u.agency_type && (
-                          <span style={{ fontSize: '10px', backgroundColor: '#f1f5f9', color: '#475569', padding: '2px 8px', borderRadius: '6px', fontWeight: '700' }}>
+                          <span style={{ fontSize: '10px', backgroundColor: 'var(--card-alt)', color: 'var(--text-light)', padding: '2px 8px', borderRadius: '6px', fontWeight: '700' }}>
                             {u.agency_type}
                           </span>
                         )}
@@ -381,20 +392,20 @@ const UserManagement = () => {
                         
                         <Link 
                           to={`/admin/users/${u.id}`}
-                          style={{ padding: '8px', color: '#3b82f6', background: '#eff6ff', borderRadius: '8px', display: 'flex', transition: 'all 0.2s' }}
+                          style={{ padding: '8px', color: '#3b82f6', background: 'rgba(59, 130, 246, 0.12)', borderRadius: '8px', display: 'flex', transition: 'all 0.2s' }}
                           title="View Full Profile"
-                          onMouseOver={(e) => e.currentTarget.style.background = '#dbeafe'}
-                          onMouseOut={(e) => e.currentTarget.style.background = '#eff6ff'}
+                          onMouseOver={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.22)'}
+                          onMouseOut={(e) => e.currentTarget.style.background = 'rgba(59, 130, 246, 0.12)'}
                         >
                           <Eye size={16} />
                         </Link>
 
                         <button 
-                          style={{ padding: '8px', color: '#8b5cf6', background: '#f5f3ff', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', transition: 'all 0.2s' }}
+                          style={{ padding: '8px', color: '#8b5cf6', background: 'rgba(139, 92, 246, 0.12)', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', transition: 'all 0.2s' }}
                           onClick={() => handleOpenEditModal(u)}
                           title="Edit Details & Role"
-                          onMouseOver={(e) => e.currentTarget.style.background = '#ede9fe'}
-                          onMouseOut={(e) => e.currentTarget.style.background = '#f5f3ff'}
+                          onMouseOver={(e) => e.currentTarget.style.background = 'rgba(139, 92, 246, 0.22)'}
+                          onMouseOut={(e) => e.currentTarget.style.background = 'rgba(139, 92, 246, 0.12)'}
                         >
                           <Edit2 size={16} />
                         </button>
@@ -403,23 +414,23 @@ const UserManagement = () => {
                           style={{ 
                             padding: '8px', 
                             color: u.is_active === 1 ? '#f59e0b' : '#10b981', 
-                            background: u.is_active === 1 ? '#fffbeb' : '#ecfdf5',
+                            background: u.is_active === 1 ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)',
                             borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', transition: 'all 0.2s'
                           }}
                           onClick={() => handleToggleStatus(u)}
                           title={u.is_active === 1 ? 'Deactivate Account' : 'Activate Account'}
-                          onMouseOver={(e) => e.currentTarget.style.background = u.is_active === 1 ? '#fef3c7' : '#d1fae5'}
-                          onMouseOut={(e) => e.currentTarget.style.background = u.is_active === 1 ? '#fffbeb' : '#ecfdf5'}
+                          onMouseOver={(e) => e.currentTarget.style.background = u.is_active === 1 ? 'rgba(245, 158, 11, 0.24)' : 'rgba(16, 185, 129, 0.24)'}
+                          onMouseOut={(e) => e.currentTarget.style.background = u.is_active === 1 ? 'rgba(245, 158, 11, 0.14)' : 'rgba(16, 185, 129, 0.14)'}
                         >
                           {u.is_active === 1 ? <ShieldX size={16} /> : <ShieldCheck size={16} />}
                         </button>
 
                         <button 
-                          style={{ padding: '8px', color: '#ef4444', background: '#fef2f2', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', transition: 'all 0.2s' }}
+                          style={{ padding: '8px', color: '#ef4444', background: 'rgba(239, 68, 68, 0.12)', borderRadius: '8px', border: 'none', cursor: 'pointer', display: 'flex', transition: 'all 0.2s' }}
                           onClick={() => handleDeleteUser(u.id)}
                           title="Delete User"
-                          onMouseOver={(e) => e.currentTarget.style.background = '#fee2e2'}
-                          onMouseOut={(e) => e.currentTarget.style.background = '#fef2f2'}
+                          onMouseOver={(e) => e.currentTarget.style.background = 'rgba(239, 68, 68, 0.22)'}
+                          onMouseOut={(e) => e.currentTarget.style.background = 'rgba(239, 68, 68, 0.12)'}
                         >
                           <Trash2 size={16} />
                         </button>
@@ -457,7 +468,7 @@ const UserManagement = () => {
                 alignItems: 'center', 
                 justifyContent: 'center',
                 borderRadius: '12px',
-                backgroundColor: currentPage === pg ? 'var(--primary-color)' : '#ffffff',
+                backgroundColor: currentPage === pg ? 'var(--primary-color)' : 'var(--card-bg)',
                 color: currentPage === pg ? '#ffffff' : 'var(--text-main)',
                 fontWeight: '700'
               }}
@@ -498,15 +509,15 @@ const UserManagement = () => {
             flexDirection: 'column',
             maxHeight: isMobile ? '94vh' : '90vh'
           }}>
-            <div style={{ padding: isMobile ? '16px 18px' : '20px 24px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'white', flexShrink: 0 }}>
+            <div style={{ padding: isMobile ? '16px 18px' : '20px 24px', borderBottom: '1px solid var(--border-color)', display: 'flex', justifyContent: 'space-between', alignItems: 'center', background: 'var(--card-bg)', flexShrink: 0 }}>
               <h3 style={{ margin: 0, fontSize: isMobile ? '17px' : '18px', fontWeight: '800', color: 'var(--text-main)' }}>
                 {editingUser ? 'Edit User Details' : 'Add New User'}
               </h3>
               <button 
                 onClick={() => setShowModal(false)}
-                style={{ background: '#f1f5f9', border: 'none', width: '32px', height: '32px', borderRadius: '50%', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', transition: 'background 0.2s' }}
-                onMouseOver={(e) => e.currentTarget.style.background = '#e2e8f0'}
-                onMouseOut={(e) => e.currentTarget.style.background = '#f1f5f9'}
+                style={{ background: 'var(--card-alt)', border: 'none', width: '32px', height: '32px', borderRadius: '50%', display: 'flex', justifyContent: 'center', alignItems: 'center', cursor: 'pointer', transition: 'background 0.2s' }}
+                onMouseOver={(e) => e.currentTarget.style.background = 'var(--border-color)'}
+                onMouseOut={(e) => e.currentTarget.style.background = 'var(--card-alt)'}
               >
                 <X size={18} color="var(--text-muted)" />
               </button>
@@ -517,7 +528,7 @@ const UserManagement = () => {
                 
                 {/* Images Preview Section (if any) */}
                 {editingUser && editingUser.role === 'Resident' && (editingUser.id_photo_path || editingUser.selfie_photo_path) && (
-                  <div style={{ background: 'white', padding: isMobile ? '14px' : '16px', borderRadius: '16px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '14px' }}>
+                  <div style={{ background: 'var(--card-bg)', padding: isMobile ? '14px' : '16px', borderRadius: '16px', border: '1px solid var(--border-color)', display: 'flex', flexDirection: isMobile ? 'column' : 'row', gap: '14px' }}>
                     {editingUser.id_photo_path && (
                       <div style={{ flex: 1 }}>
                         <p style={{ fontSize: '11px', fontWeight: '700', color: 'var(--text-muted)', marginBottom: '8px', textTransform: 'uppercase' }}>Valid ID</p>
@@ -545,7 +556,7 @@ const UserManagement = () => {
 
                 {/* Photo Upload Section for New Residents */}
                 {!editingUser && role === 'Resident' && (
-                  <div style={{ background: 'white', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ background: 'var(--card-bg)', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
                     <h4 style={{ margin: '0 0 14px 0', fontSize: '14px', fontWeight: '800', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <UserIcon size={16} color="var(--text-muted)" /> Identity Verification (Optional)
                     </h4>
@@ -567,19 +578,23 @@ const UserManagement = () => {
 
                 {/* Account Security Group */}
                 {!editingUser && (
-                  <div style={{ background: 'white', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                  <div style={{ background: 'var(--card-bg)', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
                     <h4 style={{ margin: '0 0 14px 0', fontSize: '14px', fontWeight: '800', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                       <Lock size={16} color="var(--text-muted)" /> Account Security
                     </h4>
                     <div style={{ display: 'flex', flexDirection: 'column', gap: isMobile ? '12px' : '16px' }}>
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Username</label>
-                        <input type="text" className="form-input" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Choose username" required style={{ background: '#f8fafc', width: '100%' }} />
+                        <input type="text" className="form-input" autoComplete="off" value={username} onChange={(e) => setUsername(e.target.value)} placeholder="Choose username" required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }} />
+                      </div>
+                      <div className="form-group" style={{ margin: 0 }}>
+                        <label className="form-label">Email Address (Optional)</label>
+                        <input type="email" className="form-input" autoComplete="off" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Optional (defaults to username@jamindan.gov.ph)" style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }} />
                       </div>
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Password</label>
                         <div style={{ position: 'relative' }}>
-                          <input type={showPassword ? "text" : "password"} className="form-input" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Choose password" required style={{ background: '#f8fafc', paddingRight: '40px', width: '100%' }} />
+                          <input type={showPassword ? "text" : "password"} className="form-input" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Choose password" required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', paddingRight: '40px', width: '100%' }} />
                           <button 
                             type="button" 
                             onClick={() => setShowPassword(!showPassword)}
@@ -594,7 +609,7 @@ const UserManagement = () => {
                 )}
 
                 {/* Personal Details Group */}
-                <div style={{ background: 'white', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
+                <div style={{ background: 'var(--card-bg)', padding: isMobile ? '16px 14px' : '20px', borderRadius: '16px', border: '1px solid var(--border-color)' }}>
                   <h4 style={{ margin: '0 0 14px 0', fontSize: '14px', fontWeight: '800', color: 'var(--text-main)', display: 'flex', alignItems: 'center', gap: '6px' }}>
                     <UserIcon size={16} color="var(--text-muted)" /> Personal Details
                   </h4>
@@ -605,15 +620,15 @@ const UserManagement = () => {
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Full Name</label>
                         <input type="text" className="form-input" value={fullName} onChange={(e) => {
-                          let val = e.target.value.replace(/[^A-Za-z \-\'\.]/g, '');
+                          let val = e.target.value.replace(/[^A-Za-zñÑáéíóúÁÉÍÓÚ \-\'\.]/g, '');
                           setFullName(val);
-                        }} placeholder="User complete name" required style={{ background: '#f8fafc', width: '100%' }} />
+                        }} placeholder="User complete name" required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }} />
                       </div>
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Date of Birth</label>
                         <input 
                           type="date" 
-                          max={new Date().toISOString().split("T")[0]}
+                          max={new Date().toLocaleDateString('en-CA')}
                           className="form-input" 
                           value={dateOfBirth} 
                           onChange={(e) => {
@@ -629,7 +644,7 @@ const UserManagement = () => {
                               setAge(calculatedAge);
                             }
                           }}
-                          style={{ background: '#f8fafc', width: '100%', paddingLeft: '8px', paddingRight: '8px' }} 
+                          style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%', paddingLeft: '8px', paddingRight: '8px' }} 
                         />
                       </div>
                     </div>
@@ -642,11 +657,11 @@ const UserManagement = () => {
                           let val = e.target.value.replace(/[^0-9]/g, '');
                           if (val.length > 11) val = val.slice(0, 11);
                           setPhone(val);
-                        }} placeholder="e.g. 09171234567" required style={{ background: '#f8fafc', width: '100%' }} />
+                        }} placeholder="e.g. 09171234567" required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }} />
                       </div>
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Barangay</label>
-                        <select className="form-select" value={barangay} onChange={(e) => setBarangay(e.target.value)} required style={{ background: '#f8fafc', width: '100%' }}>
+                        <select className="form-select" value={barangay} onChange={(e) => setBarangay(e.target.value)} required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }}>
                           {BARANGAYS.map((brg) => <option key={brg} value={brg}>{brg}</option>)}
                         </select>
                       </div>
@@ -654,7 +669,7 @@ const UserManagement = () => {
 
                     <div className="form-group" style={{ margin: 0 }}>
                       <label className="form-label">User Role</label>
-                      <select className="form-select" value={role} onChange={(e) => setRole(e.target.value)} required style={{ background: '#f8fafc', fontWeight: '600', width: '100%' }}>
+                      <select className="form-select" value={role} onChange={(e) => setRole(e.target.value)} required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', fontWeight: '600', width: '100%' }}>
                         <option value="Resident">Resident (Standard User)</option>
                         <option value="Responder">Responder (Emergency Staff)</option>
                         <option value="Admin">Admin (Full Access)</option>
@@ -664,7 +679,7 @@ const UserManagement = () => {
                     {role === 'Responder' && (
                       <div className="form-group" style={{ margin: 0 }}>
                         <label className="form-label">Agency / Department</label>
-                        <select className="form-select" value={agencyType} onChange={(e) => setAgencyType(e.target.value)} required style={{ background: '#f8fafc', width: '100%' }}>
+                        <select className="form-select" value={agencyType} onChange={(e) => setAgencyType(e.target.value)} required style={{ background: 'var(--card-alt)', color: 'var(--text-main)', width: '100%' }}>
                           <option value="MDRRMO">MDRRMO (Disaster & Rescue)</option>
                           <option value="BFP">BFP (Bureau of Fire Protection)</option>
                           <option value="RHU">RHU (Rural Health Unit / Medical)</option>
@@ -675,7 +690,7 @@ const UserManagement = () => {
                 </div>
                 
                 <div style={{ display: 'flex', gap: '12px', marginTop: '6px' }}>
-                  <button type="button" onClick={() => setShowModal(false)} disabled={submitting} style={{ flex: 1, minHeight: '46px', padding: '12px', background: 'white', border: '1px solid var(--border-color)', borderRadius: '12px', fontWeight: '700', color: 'var(--text-main)', cursor: 'pointer' }}>
+                  <button type="button" onClick={() => setShowModal(false)} disabled={submitting} style={{ flex: 1, minHeight: '46px', padding: '12px', background: 'var(--card-bg)', border: '1px solid var(--border-color)', borderRadius: '12px', fontWeight: '700', color: 'var(--text-main)', cursor: 'pointer' }}>
                     Cancel
                   </button>
                   <button type="submit" disabled={submitting} style={{ flex: 1, minHeight: '46px', padding: '12px', background: 'var(--primary-color)', border: 'none', borderRadius: '12px', fontWeight: '700', color: 'white', cursor: 'pointer', boxShadow: '0 4px 12px rgba(61,122,80,0.3)' }}>

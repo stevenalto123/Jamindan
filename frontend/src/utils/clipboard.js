@@ -26,6 +26,7 @@ export async function copyTextSafe(text) {
     document.body.appendChild(textarea);
     textarea.focus();
     textarea.select();
+    textarea.setSelectionRange(0, value.length);
     const ok = document.execCommand('copy');
     document.body.removeChild(textarea);
     return ok;

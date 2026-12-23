@@ -6,12 +6,19 @@ import 'leaflet-routing-machine/dist/leaflet-routing-machine.css';
 import 'leaflet.fullscreen';
 import '../../node_modules/leaflet.fullscreen/dist/Control.FullScreen.css';
 import { Maximize, Minimize, Navigation, LocateFixed, Clock, ChevronDown, ChevronUp, AlertTriangle } from 'lucide-react';
-const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onResponderMove, drawRoute = true }) => {
+import { useAuth } from '../context/AuthContext';
+
+const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onResponderMove, drawRoute = true, responderLabel }) => {
+  const { user } = useAuth();
+  const resolvedResponderLabel = responderLabel || (user?.role === 'Responder' ? 'YOU' : 'UNIT');
   const mapContainerRef = useRef(null);
   const mapRef = useRef(null);
   const markerRef = useRef(null);
   const responderMarkerRef = useRef(null);
+  const responderLabelRef = useRef(null);
+  const lastWaypointsRef = useRef(null);
   const routeLayerRef = useRef(null);
+  const hasFittedRouteRef = useRef(false);
   const [instruction, setInstruction] = useState('');
   const [distance, setDistance] = useState('');
   const [eta, setEta] = useState('');
@@ -21,12 +28,17 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
   // Unmount-only map cleanup
   useEffect(() => {
     return () => {
+      const glass = mapContainerRef.current?.closest('.glass-card');
+      if (glass) glass.classList.remove('has-fullscreen-map');
       if (mapRef.current) {
         mapRef.current.remove();
         mapRef.current = null;
         markerRef.current = null;
         responderMarkerRef.current = null;
+        responderLabelRef.current = null;
+        lastWaypointsRef.current = null;
         routeLayerRef.current = null;
+        hasFittedRouteRef.current = false;
       }
     };
   }, []);
@@ -67,13 +79,23 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
         doubleClickZoom: true,
         attributionControl: false,
         fullscreenControl: true,
-        fullscreenControlOptions: { position: 'topright' }
+        fullscreenControlOptions: { position: 'topright', forcePseudoFullscreen: true }
       }).setView([lat, lng], 15);
       L.control.zoom({ position: 'bottomright' }).addTo(mapRef.current);
 
       L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
         attribution: '&copy; OpenStreetMap contributors'
       }).addTo(mapRef.current);
+
+      const toggleAncestorGlass = (active) => {
+        const glass = mapContainerRef.current?.closest('.glass-card');
+        if (glass) glass.classList.toggle('has-fullscreen-map', active);
+        setTimeout(() => {
+          if (mapRef.current) mapRef.current.invalidateSize();
+        }, 150);
+      };
+      mapRef.current.on('enterFullscreen', () => toggleAncestorGlass(true));
+      mapRef.current.on('exitFullscreen', () => toggleAncestorGlass(false));
 
       if (onMapClick) {
         mapRef.current.on('click', (e) => {
@@ -107,21 +129,27 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
           justify-content: center;
           color: white;
           font-weight: 900;
-          font-size: 11px;
+          font-size: 10px;
           font-family: sans-serif;
-        ">YOU</div>
+        ">${resolvedResponderLabel}</div>
       `,
       className: 'custom-map-responder-marker',
       iconSize: [36, 36],
       iconAnchor: [18, 18]
     });
 
-    if (responderLat && responderLng) {
+    if (responderLat != null && responderLng != null && Number.isFinite(Number(responderLat)) && Number.isFinite(Number(responderLng))) {
+      const rLat = Number(responderLat);
+      const rLng = Number(responderLng);
+      const tLat = Number(lat);
+      const tLng = Number(lng);
+
       if (!responderMarkerRef.current) {
-        responderMarkerRef.current = L.marker([responderLat, responderLng], {
+        responderMarkerRef.current = L.marker([rLat, rLng], {
           icon: responderIcon,
           draggable: Boolean(onResponderMove)
         }).addTo(mapRef.current);
+        responderLabelRef.current = resolvedResponderLabel;
         if (onResponderMove) {
           responderMarkerRef.current.on('dragend', () => {
             const pos = responderMarkerRef.current.getLatLng();
@@ -129,71 +157,91 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
           });
         }
       } else {
-        responderMarkerRef.current.setLatLng([responderLat, responderLng]);
+        responderMarkerRef.current.setLatLng([rLat, rLng]);
+        if (responderLabelRef.current !== resolvedResponderLabel) {
+          responderMarkerRef.current.setIcon(responderIcon);
+          responderLabelRef.current = resolvedResponderLabel;
+        }
       }
 
-      if (routeLayerRef.current) {
-        mapRef.current.removeControl(routeLayerRef.current);
-      }
-      
       if (drawRoute) {
         try {
-          routeLayerRef.current = L.Routing.control({
-            position: 'bottomleft',
-            waypoints: [
-              L.latLng(responderLat, responderLng),
-              L.latLng(lat, lng)
-            ],
-            router: L.Routing.osrmv1({
-              serviceUrl: 'https://routing.openstreetmap.de/routed-car/route/v1'
-            }),
-            lineOptions: {
-              styles: [{ color: '#3498db', weight: 6, opacity: 0.9 }, { color: '#2980b9', weight: 2, opacity: 1 }]
-            },
-            show: false, // Hide the huge native itinerary text panel
-            addWaypoints: false,
-            routeWhileDragging: false,
-            fitSelectedRoutes: true,
-            createMarker: () => null // Prevent duplicate default markers
-          }).addTo(mapRef.current);
+          const nextWaypoints = [
+            L.latLng(rLat, rLng),
+            L.latLng(tLat, tLng)
+          ];
+          const wpKey = `${rLat.toFixed(6)},${rLng.toFixed(6)}->${tLat.toFixed(6)},${tLng.toFixed(6)}`;
 
-          // Emergency Routing Distance & ETA
-          routeLayerRef.current.on('routesfound', function(e) {
-            if (!mapRef.current || !e?.routes?.[0]?.summary) return;
-            const summary = e.routes[0].summary;
+          if (routeLayerRef.current) {
+            // Update waypoints in place ONLY when coordinates actually moved so OSRM & viewport stay smooth
+            if (lastWaypointsRef.current !== wpKey) {
+              routeLayerRef.current.setWaypoints(nextWaypoints);
+              lastWaypointsRef.current = wpKey;
+            }
+          } else {
+            lastWaypointsRef.current = wpKey;
+            routeLayerRef.current = L.Routing.control({
+              position: 'bottomleft',
+              waypoints: nextWaypoints,
+              router: L.Routing.osrmv1({
+                serviceUrl: 'https://routing.openstreetmap.de/routed-car/route/v1'
+              }),
+              lineOptions: {
+                styles: [{ color: '#3498db', weight: 6, opacity: 0.9 }, { color: '#2980b9', weight: 2, opacity: 1 }]
+              },
+              show: false, // Hide the huge native itinerary text panel
+              addWaypoints: false,
+              routeWhileDragging: false,
+              fitSelectedRoutes: false,
+              createMarker: () => null // Prevent duplicate default markers
+            }).addTo(mapRef.current);
 
-            // Format distance and time
-            const distKm = (summary.totalDistance / 1000).toFixed(1);
-            const timeMin = Math.round(summary.totalTime / 60);
+            // Emergency Routing Distance & ETA
+            routeLayerRef.current.on('routesfound', function(e) {
+              if (!mapRef.current || !e?.routes?.[0]?.summary) return;
+              const summary = e.routes[0].summary;
 
-            setDistance(`${distKm} km`);
-            setEta(`${timeMin} min`);
-          });
+              const distKm = (summary.totalDistance / 1000).toFixed(1);
+              const timeMin = Math.round(summary.totalTime / 60);
 
+              setDistance(`${distKm} km`);
+              setEta(`${timeMin} min`);
+            });
+
+            if (!hasFittedRouteRef.current) {
+              hasFittedRouteRef.current = true;
+              const bounds = L.latLngBounds([[rLat, rLng], [tLat, tLng]]);
+              mapRef.current.fitBounds(bounds, { padding: [40, 40] });
+            }
+          }
         } catch (err) {
           console.error("Leaflet Routing Machine Failed:", err);
         }
       } else {
-        // If drawRoute is false, just adjust bounds to show both pins
-        const bounds = L.latLngBounds([
-          [responderLat, responderLng],
-          [lat, lng]
-        ]);
-        mapRef.current.fitBounds(bounds, { padding: [40, 40] });
+        if (routeLayerRef.current) {
+          mapRef.current.removeControl(routeLayerRef.current);
+          routeLayerRef.current = null;
+        }
+        if (!hasFittedRouteRef.current) {
+          hasFittedRouteRef.current = true;
+          const bounds = L.latLngBounds([[rLat, rLng], [tLat, tLng]]);
+          mapRef.current.fitBounds(bounds, { padding: [40, 40] });
+        }
       }
-
     } else {
       if (routeLayerRef.current) {
         mapRef.current.removeControl(routeLayerRef.current);
         routeLayerRef.current = null;
       }
+      lastWaypointsRef.current = null;
+      hasFittedRouteRef.current = false;
       mapRef.current.setView([lat, lng], 15);
       if (responderMarkerRef.current) {
         mapRef.current.removeLayer(responderMarkerRef.current);
         responderMarkerRef.current = null;
       }
     }
-  }, [lat, lng, responderLat, responderLng, drawRoute]);
+  }, [lat, lng, responderLat, responderLng, drawRoute, resolvedResponderLabel]);
 
   const handleRecenter = () => {
     if (!mapRef.current) return;
@@ -214,7 +262,7 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
   };
 
   if (!lat || !lng) {
-    return <div className="notif-empty" style={{ backgroundColor: '#fafbfc', borderRadius: '10px' }}>No GPS Coordinates available for this report.</div>;
+    return <div className="notif-empty" style={{ backgroundColor: 'var(--card-alt)', borderRadius: '10px' }}>No GPS Coordinates available for this report.</div>;
   }
 
   const mapStyle = {
@@ -223,7 +271,6 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
     width: '100%',
     borderRadius: '10px',
     border: '1px solid var(--border-color)',
-    zIndex: 1,
     overflow: 'hidden'
   };
 
@@ -250,3 +297,4 @@ const MapDisplay = ({ lat, lng, responderLat, responderLng, onMapClick, onRespon
 };
 
 export default MapDisplay;
+

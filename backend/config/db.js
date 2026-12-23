@@ -88,6 +88,7 @@ const initializeDatabase = async () => {
       await pool.query('DROP TABLE IF EXISTS audit_logs');
       await pool.query('DROP TABLE IF EXISTS notifications');
       await pool.query('DROP TABLE IF EXISTS news');
+      await pool.query('DROP TABLE IF EXISTS incident_vehicles');
       await pool.query('DROP TABLE IF EXISTS incident_status_history');
       await pool.query('DROP TABLE IF EXISTS incidents');
       await pool.query('DROP TABLE IF EXISTS hotlines');
@@ -366,12 +367,18 @@ const initializeDatabase = async () => {
     await pool.query(`
       CREATE TABLE IF NOT EXISTS password_resets (
         id INT AUTO_INCREMENT PRIMARY KEY,
-        email VARCHAR(100) NOT NULL,
+        email VARCHAR(255) NOT NULL,
         token VARCHAR(255) NOT NULL,
         expires_at DATETIME NOT NULL,
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    try {
+      await pool.query('ALTER TABLE password_resets MODIFY COLUMN email VARCHAR(255) NOT NULL');
+    } catch (e) {
+      // Safe migration: ignore if column is already VARCHAR(255) or engine restricts alter
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS vehicles (
@@ -383,6 +390,29 @@ const initializeDatabase = async () => {
         created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
+
+    await pool.query(`
+      CREATE TABLE IF NOT EXISTS incident_vehicles (
+        incident_id INT NOT NULL,
+        vehicle_id INT NOT NULL,
+        PRIMARY KEY (incident_id, vehicle_id),
+        FOREIGN KEY (incident_id) REFERENCES incidents (id) ON DELETE CASCADE,
+        FOREIGN KEY (vehicle_id) REFERENCES vehicles (id) ON DELETE CASCADE
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
+    try {
+      await pool.query(`
+        INSERT IGNORE INTO incident_vehicles (incident_id, vehicle_id)
+        SELECT i.id, i.vehicle_id
+        FROM incidents i
+        INNER JOIN vehicles v ON v.id = i.vehicle_id
+        WHERE i.vehicle_id IS NOT NULL
+          AND i.status NOT IN ('Resolved', 'False Alarm')
+      `);
+    } catch (ivErr) {
+      console.warn('Backfill incident_vehicles skipped:', ivErr.message);
+    }
 
     await pool.query(`
       CREATE TABLE IF NOT EXISTS safety_checkins (

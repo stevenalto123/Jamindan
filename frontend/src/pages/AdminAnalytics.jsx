@@ -13,6 +13,7 @@ import { useLanguage } from '../context/LanguageContext';
 import { useAuth } from '../context/AuthContext';
 import { hapticTap } from '../utils/haptics';
 import { BARANGAYS } from './Register';
+import { buildCsvContent } from '../utils/csv';
 
 const JAMINDAN_BARANGAYS = ['All', ...BARANGAYS];
 
@@ -187,24 +188,24 @@ const AdminAnalytics = () => {
       filename = `Jamindan_Incident_Master_Log_${new Date().toISOString().split('T')[0]}.csv`;
       headers = ['Incident Code', 'Date & Time', 'Emergency Type', 'Lead Agency', 'Priority', 'Barangay', 'Specific Location', 'Reporter Name', 'Reporter Contact', 'Assigned Responder', 'Response Time (Mins)', 'Status'];
       rows = masterLogs.map(r => [
-        r.code,
-        `"${new Date(r.created_at).toLocaleString()}"`,
-        r.type,
+        r.code || '',
+        new Date(r.created_at).toLocaleString(),
+        r.type || '',
         r.lead_agency || 'MDRRMO',
         r.priority || 'Normal',
         r.reporter_barangay || '',
-        `"${(r.location_address || `${r.location_lat}, ${r.location_lng}` || '').replace(/"/g, '""')}"`,
-        `"${(r.reporter_name || '').replace(/"/g, '""')}"`,
+        r.location_address || (r.location_lat != null && r.location_lng != null ? `${r.location_lat}, ${r.location_lng}` : ''),
+        r.reporter_name || '',
         r.reporter_phone || '',
-        `"${(r.responder_name || 'Unassigned').replace(/"/g, '""')}"`,
+        r.responder_name || 'Unassigned',
         r.response_time_minutes ?? 'Pending',
-        r.status
+        r.status || ''
       ]);
     } else if (activeTab === 'barangay') {
       filename = `Jamindan_Barangay_Disaster_Risk_Summary_${new Date().toISOString().split('T')[0]}.csv`;
       headers = ['Barangay', 'Total Incidents', 'Active Emergencies', 'Resolved Incidents', 'Fire', 'Medical', 'Flood', 'Accident', 'Crime', 'Other'];
       rows = barangayReports.map(b => [
-        `"${b.barangay}"`,
+        b.barangay || '',
         b.total_incidents,
         b.active_count,
         b.resolved_count,
@@ -219,7 +220,7 @@ const AdminAnalytics = () => {
       filename = `Jamindan_Agency_Dispatch_Performance_${new Date().toISOString().split('T')[0]}.csv`;
       headers = ['Agency / Entity', 'Total Dispatched Incidents', 'Resolved Count', 'In Progress', 'Pending Action', 'Average Response Time (Mins)'];
       rows = agencyReports.map(a => [
-        a.agency,
+        a.agency || '',
         a.total_incidents,
         a.resolved_count,
         a.dispatched_count,
@@ -230,19 +231,19 @@ const AdminAnalytics = () => {
       filename = `Jamindan_Casualty_and_Damage_Report_${new Date().toISOString().split('T')[0]}.csv`;
       headers = ['Incident Code', 'Type', 'Barangay', 'Date', 'Reported Victims / Injured', 'Affected Households', 'Rescues Needed', 'Specific Injury Notes', 'Water Level'];
       rows = (casualtyReport.impactList || []).map(c => [
-        c.code,
-        c.type,
-        `"${c.barangay}"`,
-        `"${new Date(c.date).toLocaleDateString()}"`,
+        c.code || '',
+        c.type || '',
+        c.barangay || '',
+        new Date(c.date).toLocaleDateString(),
         c.victims,
         c.households,
         c.rescues,
-        `"${(c.injuries || '').replace(/"/g, '""')}"`,
-        `"${c.water_level || ''}"`
+        c.injuries || '',
+        c.water_level || ''
       ]);
     }
 
-    const csvContent = [headers.join(','), ...rows.map(r => r.join(','))].join('\n');
+    const csvContent = buildCsvContent(headers, rows);
     const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -544,7 +545,7 @@ const AdminAnalytics = () => {
               <Icon size={15} />
               {tab.label}
               {tab.count !== undefined && (
-                <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '10px', backgroundColor: isActive ? 'var(--primary-color)' : '#e2e8f0', color: isActive ? 'white' : '#475569' }}>
+                <span style={{ fontSize: '11px', padding: '1px 6px', borderRadius: '10px', backgroundColor: isActive ? 'var(--primary-color)' : 'var(--card-alt)', color: isActive ? 'white' : 'var(--text-light)' }}>
                   {tab.count}
                 </span>
               )}
@@ -609,7 +610,7 @@ const AdminAnalytics = () => {
               {typeData.length > 0 ? (
                 <ResponsiveContainer width="99%" height="100%">
                   <BarChart data={typeData} margin={{ top: 15, right: 10, left: isMobile ? -25 : 0, bottom: isMobile ? 30 : 20 }}>
-                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="#eee" />
+                    <CartesianGrid strokeDasharray="3 3" vertical={false} stroke="var(--border-color)" />
                     <XAxis 
                       dataKey="name" 
                       axisLine={false} 
@@ -620,7 +621,7 @@ const AdminAnalytics = () => {
                       textAnchor={isMobile ? 'end' : 'middle'}
                     />
                     <YAxis axisLine={false} tickLine={false} tick={{ fill: 'var(--text-muted)', fontSize: 11 }} />
-                    <Tooltip cursor={{ fill: 'rgba(0,0,0,0.03)' }} contentStyle={{ borderRadius: '8px', border: 'none', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
+                    <Tooltip cursor={{ fill: 'rgba(0,0,0,0.03)' }} contentStyle={{ backgroundColor: 'var(--card-bg)', color: 'var(--text-main)', borderRadius: '8px', border: '1px solid var(--border-color)', boxShadow: '0 4px 12px rgba(0,0,0,0.1)' }} />
                     <Bar dataKey="value" radius={[6, 6, 0, 0]}>
                       {typeData.map((entry, index) => (
                         <Cell key={`cell-${index}`} fill={COLORS[index % COLORS.length]} />

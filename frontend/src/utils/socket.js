@@ -13,9 +13,10 @@ export function getStoredToken() {
 
 /** Create a Socket.IO client connection with optional JWT credentials attached. */
 export function createAuthSocket(options = {}) {
-  const token = getStoredToken();
+  const { token: explicitToken, ...socketOptions } = options;
+  const token = explicitToken !== undefined ? explicitToken : getStoredToken();
   return io(BACKEND_URL, {
     auth: token ? { token } : undefined,
-    ...options
+    ...socketOptions
   });
 }
